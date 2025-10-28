@@ -14,7 +14,6 @@
 # limitations under the License.
 
 import io
-import nntplib
 import os
 from typing import Any, Dict, List
 
