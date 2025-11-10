@@ -13,6 +13,7 @@
 # limitations under the License.
 """Tests for http_generic data accessor."""
 
+import base64
 from typing import Any, Mapping, Sequence
 from unittest import mock
 
@@ -96,6 +97,36 @@ def _test_load_generic_dicom_from_http(
 
 
 class DataAccessorTest(parameterized.TestCase):
+
+  def test_inline_base64_encoded_jpeg_image(self):
+    source_image_path = test_utils.testdata_path('image.jpeg')
+    with open(source_image_path, 'rb') as f:
+      image_bytes = f.read()
+    json_instance = {
+        _InstanceJsonKeys.IMAGE_URL: (
+            f'data:image/jpeg;base64,{base64.b64encode(image_bytes).decode("utf-8")}'
+        ),
+    }
+    instance = data_accessor_definition.json_to_http_image(
+        credential_factory_module.NoAuthCredentialsFactory(),
+        json_instance,
+        default_patch_width=256,
+        default_patch_height=256,
+        require_patch_dim_match_default_dim=False,
+    )
+    http_data_accessor = data_accessor.HttpImageData(
+        instance,
+        file_handlers=[
+            traditional_image_handler.TraditionalImageHandler(),
+            generic_dicom_handler.GenericDicomHandler(),
+        ],
+    )
+    img = list(http_data_accessor.data_iterator())
+    self.assertLen(img, 1)
+    self.assertEqual(img[0].shape, (67, 100, 3))
+    with PIL.Image.open(source_image_path) as source_img:
+      expected_img = np.asarray(source_img)
+    np.testing.assert_array_equal(img[0], expected_img)
 
   def test_http_traditional_image_handler_color_image(self):
     json_instance = {

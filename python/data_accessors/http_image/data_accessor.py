@@ -13,8 +13,10 @@
 # limitations under the License.
 """Data accessor for generic DICOM images stored in a DICOM store."""
 
+import base64
 import contextlib
 import os
+import re
 import tempfile
 from typing import Iterator, Sequence
 import urllib.parse
@@ -27,14 +29,31 @@ from data_accessors import data_accessor_errors
 from data_accessors.http_image import data_accessor_definition
 from data_accessors.local_file_handlers import abstract_handler
 
+_INLINE_IMAGE_REGEX = re.compile(
+    r'^\s*data\s*:\s*image/(png|jpeg|jpg|gif)\s*;\s*base64\s*,(.+)',
+    re.IGNORECASE,
+)
+
 
 def _download_http_image(
     stack: contextlib.ExitStack,
     instance: data_accessor_definition.HttpImage,
 ) -> str:
   """Downloads DICOM instance to a local file."""
-  parsed_url = urllib.parse.urlparse(instance.url)
   temp_dir = stack.enter_context(tempfile.TemporaryDirectory())
+  match = _INLINE_IMAGE_REGEX.fullmatch(instance.url)
+  if match is not None:    # if inline embedded base64 encoded image.
+    # use mime type as extension
+    ext = match.group(1).lower()
+    # get base64 encoded image bytes
+    base64_encoded_image = match.group(2)
+    local_filename = os.path.join(temp_dir, f'inline_image.{ext}')
+    # decode base64 and write to local file
+    with open(local_filename, 'wb') as output_file:
+      output_file.write(base64.b64decode(base64_encoded_image))
+    return local_filename
+
+  parsed_url = urllib.parse.urlparse(instance.url)
   url_filename = os.path.basename(parsed_url.path)
   local_filename = os.path.join(temp_dir, url_filename)
   with open(local_filename, 'wb') as output_file:
