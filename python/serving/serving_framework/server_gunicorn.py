@@ -34,6 +34,9 @@ import jsonschema
 from typing_extensions import override
 
 
+INSTANCES_KEY = "instances"
+
+
 class PredictionExecutor(abc.ABC):
   """Wraps arbitrary implementation of executing a prediction request."""
 
@@ -117,6 +120,66 @@ class ModelServerHealthCheck(abc.ABC):
     """Check the health of the local model server immediately."""
 
 
+class _PredictRoute:
+  """A callable for handling a prediction route."""
+
+  def __init__(
+      self,
+      executor: PredictionExecutor,
+      *,
+      input_validator: jsonschema.Draft202012Validator | None = None,
+      instance_input: bool = True,
+      prediction_validator: jsonschema.Draft202012Validator | None = None,
+  ):
+    self._executor = executor
+    self._input_validator = input_validator
+    self._instance_input = instance_input
+    self._prediction_validator = prediction_validator
+
+  def __call__(self) -> tuple[dict[str, Any], int]:
+    logging.info("predict route hit")
+    json_body = flask.request.get_json(silent=True)
+    if json_body is None:
+      return {"error": "No JSON body."}, http.HTTPStatus.BAD_REQUEST.value
+    if self._instance_input and INSTANCES_KEY not in json_body:
+      return {
+          "error": "No instances field in request."
+      }, http.HTTPStatus.BAD_REQUEST.value
+
+    if self._input_validator is not None:
+      try:
+        if self._instance_input:
+          for instance in json_body[INSTANCES_KEY]:
+            self._input_validator.validate(instance)
+        else:
+          self._input_validator.validate(json_body)
+      except jsonschema.exceptions.ValidationError as e:
+        logging.warning("Input validation failed")
+        return {"error": str(e)}, http.HTTPStatus.BAD_REQUEST.value
+
+    logging.debug("Dispatching request to executor.")
+    try:
+      exec_result = self._executor.execute(json_body)
+      logging.debug("Executor returned results.")
+      if self._prediction_validator is not None:
+        try:
+          if "predictions" in exec_result:
+            for result in exec_result["predictions"]:
+              self._prediction_validator.validate(result)
+        except jsonschema.exceptions.ValidationError as e:
+          logging.exception("Response validation failed")
+          return {
+              "error": "Internal server error."
+          }, http.HTTPStatus.INTERNAL_SERVER_ERROR.value
+
+      return (exec_result, http.HTTPStatus.OK.value)
+    except RuntimeError:
+      logging.exception("Internal error handling request: Executor failed.")
+      return {
+          "error": "Internal server error."
+      }, http.HTTPStatus.INTERNAL_SERVER_ERROR.value
+
+
 def _create_app(
     executor: PredictionExecutor,
     health_check: ModelServerHealthCheck | None,
@@ -124,6 +187,7 @@ def _create_app(
     input_validator: jsonschema.Draft202012Validator | None = None,
     instance_input: bool = True,
     prediction_validator: jsonschema.Draft202012Validator | None = None,
+    additional_routes: Mapping[str, PredictionExecutor] | None = None,
 ) -> flask.Flask:
   """Creates a Flask app with the given executor."""
   flask_app = flask.Flask(__name__)
@@ -147,52 +211,32 @@ def _create_app(
   logging.info("health path: %s", health_path)
   flask_app.add_url_rule(health_path, view_func=health_route)
 
-  def predict() -> tuple[dict[str, Any], int]:
-    logging.info("predict route hit")
-    json_body = flask.request.get_json(silent=True)
-    if json_body is None:
-      return {"error": "No JSON body."}, http.HTTPStatus.BAD_REQUEST.value
-    if instance_input and "instances" not in json_body:
-      return {
-          "error": "No instances field in request."
-      }, http.HTTPStatus.BAD_REQUEST.value
-
-    if input_validator is not None:
-      try:
-        if instance_input:
-          for instance in json_body["instances"]:
-            input_validator.validate(instance)
-        else:
-          input_validator.validate(json_body)
-      except jsonschema.exceptions.ValidationError as e:
-        logging.warning("Input validation failed")
-        return {"error": str(e)}, http.HTTPStatus.BAD_REQUEST.value
-
-    logging.debug("Dispatching request to executor.")
-    try:
-      exec_result = executor.execute(json_body)
-      logging.debug("Executor returned results.")
-      if prediction_validator is not None:
-        try:
-          if "predictions" in exec_result:
-            for result in exec_result["predictions"]:
-              prediction_validator.validate(result)
-        except jsonschema.exceptions.ValidationError as e:
-          logging.exception("Response validation failed")
-          return {
-              "error": "Internal server error."
-          }, http.HTTPStatus.INTERNAL_SERVER_ERROR.value
-
-      return (exec_result, http.HTTPStatus.OK.value)
-    except RuntimeError:
-      logging.exception("Internal error handling request: Executor failed.")
-      return {
-          "error": "Internal server error."
-      }, http.HTTPStatus.INTERNAL_SERVER_ERROR.value
-
   predict_route = os.environ.get("AIP_PREDICT_ROUTE")
   logging.info("predict route: %s", predict_route)
-  flask_app.add_url_rule(predict_route, view_func=predict, methods=["POST"])
+  flask_app.add_url_rule(
+      rule=predict_route,
+      endpoint=predict_route,
+      view_func=_PredictRoute(
+          executor,
+          input_validator=input_validator,
+          instance_input=instance_input,
+          prediction_validator=prediction_validator,
+      ),
+      methods=["POST"],
+  )
+
+  if additional_routes:
+    for route, executor in additional_routes.items():
+      logging.info("additional route: %s", route)
+      flask_app.add_url_rule(
+          rule=route,
+          endpoint=route,
+          view_func=_PredictRoute(
+              executor,
+              instance_input=False,
+          ),
+          methods=["POST"],
+      )
 
   flask_app.config["TRAP_BAD_REQUEST_ERRORS"] = True
 
@@ -211,7 +255,23 @@ class PredictionApplication(gunicorn_base.BaseApplication):
       input_validator: jsonschema.Draft202012Validator | None = None,
       instance_input: bool = True,
       prediction_validator: jsonschema.Draft202012Validator | None = None,
+      additional_routes: Mapping[str, PredictionExecutor] | None = None,
   ):
+    """Initializes the application.
+
+    Args:
+      executor: The executor to use for handling prediction requests.
+      health_check: The health check to use for the health check route.
+      options: Gunicorn application options.
+      input_validator: A jsonschema validator to apply to the input instances.
+      instance_input: Whether the input will contain a list of instances which
+        can be validated individually if a validator is provided. If False, the
+        request object structure will not be assumed and the validator will
+        be applied to the entire request body.
+      prediction_validator: A jsonschema validator to apply to the predictions.
+      additional_routes: Additional routes to serve on the server, keyed by
+        route path. Validation is not applied to these routes.
+    """
     self.options = options or {}
     self.options = dict(self.options)
     self.options["preload_app"] = False
@@ -222,6 +282,7 @@ class PredictionApplication(gunicorn_base.BaseApplication):
         input_validator=input_validator,
         instance_input=instance_input,
         prediction_validator=prediction_validator,
+        additional_routes=additional_routes,
     )
     super().__init__()
 
