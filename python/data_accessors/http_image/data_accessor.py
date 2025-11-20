@@ -42,7 +42,7 @@ def _download_http_image(
   """Downloads DICOM instance to a local file."""
   temp_dir = stack.enter_context(tempfile.TemporaryDirectory())
   match = _INLINE_IMAGE_REGEX.fullmatch(instance.url)
-  if match is not None:    # if inline embedded base64 encoded image.
+  if match is not None:  # if inline embedded base64 encoded image.
     # use mime type as extension
     ext = match.group(1).lower()
     # get base64 encoded image bytes
@@ -57,10 +57,20 @@ def _download_http_image(
   url_filename = os.path.basename(parsed_url.path)
   local_filename = os.path.join(temp_dir, url_filename)
   with open(local_filename, 'wb') as output_file:
-    with requests.get(instance.url, stream=True) as r:
-      r.raise_for_status()
-      for chunk in r.iter_content(chunk_size=102400):
-        output_file.write(chunk)
+    try:
+      with requests.get(
+          instance.url,
+          headers={'accept': '*/*', 'User-Agent': 'http-image-data-accessor'},
+          stream=True,
+      ) as r:
+        r.raise_for_status()
+        for chunk in r.iter_content(chunk_size=102400):
+          output_file.write(chunk)
+    except requests.RequestException as e:
+      raise data_accessor_errors.UnhandledHttpFileError(
+          'A error occurred downloading the image from: '
+          f' {instance.url}; {e}'
+      ) from e
   return local_filename
 
 
