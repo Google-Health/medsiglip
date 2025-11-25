@@ -58,9 +58,11 @@ def _download_http_image(
   local_filename = os.path.join(temp_dir, url_filename)
   with open(local_filename, 'wb') as output_file:
     try:
+      headers = {'accept': '*/*', 'User-Agent': 'http-image-data-accessor'}
+      instance.credential_factory.get_credentials().apply(headers)
       with requests.get(
           instance.url,
-          headers={'accept': '*/*', 'User-Agent': 'http-image-data-accessor'},
+          headers=headers,
           stream=True,
       ) as r:
         r.raise_for_status()
@@ -68,8 +70,7 @@ def _download_http_image(
           output_file.write(chunk)
     except requests.RequestException as e:
       raise data_accessor_errors.UnhandledHttpFileError(
-          'A error occurred downloading the image from: '
-          f' {instance.url}; {e}'
+          f'A error occurred downloading the image from:  {instance.url}; {e}'
       ) from e
   return local_filename
 
