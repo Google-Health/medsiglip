@@ -367,6 +367,66 @@ class DataAccessorTest(parameterized.TestCase):
     )
     self.assertLen(http_data_accessor, expected)
 
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='url_str',
+          url_def={_InstanceJsonKeys.URL: 'http://earth.com/image.dcm'},
+      ),
+      dict(
+          testcase_name='image_url_str',
+          url_def={_InstanceJsonKeys.IMAGE_URL: 'http://earth.com/image.dcm'},
+      ),
+      dict(
+          testcase_name='image_url_dict',
+          url_def={
+              _InstanceJsonKeys.IMAGE_URL: {
+                  _InstanceJsonKeys.URL: 'http://earth.com/image.dcm'
+              }
+          },
+      ),
+  )
+  def test_image_url_encodings(self, url_def):
+    json_instance = {
+        _InstanceJsonKeys.PATCH_COORDINATES: [
+            {'x_origin': 0, 'y_origin': 0, 'width': 50, 'height': 10}
+        ],
+    }
+    json_instance.update(url_def)
+    img = _test_load_generic_dicom_from_http(
+        credential_factory_module.NoAuthCredentialsFactory(),
+        json_instance,
+        test_utils.testdata_path('cxr', 'encapsulated_cxr.dcm'),
+    )
+    self.assertLen(img, 1)
+    self.assertEqual(
+        img[0].shape,
+        (10, 50, 1),
+    )
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='url_str',
+          url_def={},
+      ),
+      dict(
+          testcase_name='image_url_dict',
+          url_def={_InstanceJsonKeys.IMAGE_URL: {}},
+      ),
+  )
+  def test_missing_url_raises(self, url_def):
+    json_instance = {
+        _InstanceJsonKeys.PATCH_COORDINATES: [
+            {'x_origin': 0, 'y_origin': 0, 'width': 50, 'height': 10}
+        ],
+    }
+    json_instance.update(url_def)
+    with self.assertRaises(data_accessor_errors.InvalidRequestFieldError):
+      _test_load_generic_dicom_from_http(
+          credential_factory_module.NoAuthCredentialsFactory(),
+          json_instance,
+          test_utils.testdata_path('cxr', 'encapsulated_cxr.dcm'),
+      )
+
 
 if __name__ == '__main__':
   absltest.main()

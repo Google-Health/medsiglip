@@ -80,10 +80,8 @@ def json_to_http_image(
     ) from exp
   image_url_dict = instance.get(_InstanceJsonKeys.IMAGE_URL)
   if image_url_dict is None:
-    raise data_accessor_errors.InvalidRequestFieldError(
-        'Invalid Image URL Dict.'
-    )
-  if isinstance(image_url_dict, str):
+    url = instance.get(_InstanceJsonKeys.URL)
+  elif isinstance(image_url_dict, str):
     url = image_url_dict
   elif isinstance(image_url_dict, Mapping):
     url = image_url_dict.get(_InstanceJsonKeys.URL)
