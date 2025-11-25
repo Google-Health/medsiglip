@@ -104,9 +104,13 @@ def resize_image_dimensions(
   new_area = image_dimensions.width * image_dimensions.height
   new_dim = (image_dimensions.width, image_dimensions.height)
   if new_area <= current_area:
-    return cv2.resize(image, new_dim, interpolation=cv2.INTER_AREA)
+    resized_image = cv2.resize(image, new_dim, interpolation=cv2.INTER_AREA)
   else:
-    return cv2.resize(image, new_dim, interpolation=cv2.INTER_CUBIC)
+    resized_image = cv2.resize(image, new_dim, interpolation=cv2.INTER_CUBIC)
+  # ensure single channel resized image shape matches input image shape
+  if resized_image.ndim == 2 and image.ndim == 3 and image.shape[-1] == 1:
+    return np.expand_dims(resized_image, axis=-1)
+  return resized_image
 
 
 def _scale_pt(pt: int, source_dim: int, target_dim: int) -> float:

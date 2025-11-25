@@ -15,6 +15,7 @@
 
 from absl.testing import absltest
 from absl.testing import parameterized
+import numpy as np
 
 from data_accessors import data_accessor_const
 from data_accessors import data_accessor_errors
@@ -133,6 +134,92 @@ class ImageDimensionUtilsTest(parameterized.TestCase):
     }
     dim = image_dimension_utils.get_resize_image_dimensions(val, 15)
     self.assertEqual((dim.width, dim.height), (15, 10))  # pytype: disable=attribute-error
+
+  @parameterized.named_parameters([
+      dict(
+          testcase_name='uint8_nop_1',
+          input_shape=(10, 20),
+          dtype=np.uint8,
+          expected_shape=(10, 20),
+      ),
+      dict(
+          testcase_name='uint8_nop_2',
+          input_shape=(10, 20, 1),
+          dtype=np.uint8,
+          expected_shape=(10, 20, 1),
+      ),
+      dict(
+          testcase_name='uint16_nop_1',
+          input_shape=(10, 20),
+          dtype=np.uint16,
+          expected_shape=(10, 20),
+      ),
+      dict(
+          testcase_name='uint16_nop_2',
+          input_shape=(10, 20, 1),
+          dtype=np.uint16,
+          expected_shape=(10, 20, 1),
+      ),
+      dict(
+          testcase_name='uint8_resize_1',
+          input_shape=(10, 20),
+          dtype=np.uint8,
+          expected_shape=(5, 10),
+      ),
+      dict(
+          testcase_name='uint8_resize_2',
+          input_shape=(10, 20, 1),
+          dtype=np.uint8,
+          expected_shape=(5, 10, 1),
+      ),
+      dict(
+          testcase_name='uint16_resize_1',
+          input_shape=(10, 20),
+          dtype=np.uint16,
+          expected_shape=(5, 10),
+      ),
+      dict(
+          testcase_name='uint16_resize_2',
+          input_shape=(10, 20, 1),
+          dtype=np.uint16,
+          expected_shape=(5, 10, 1),
+      ),
+      dict(
+          testcase_name='uint8_color_nop',
+          input_shape=(10, 20, 3),
+          dtype=np.uint8,
+          expected_shape=(10, 20, 3),
+      ),
+      dict(
+          testcase_name='uint16_color_nop',
+          input_shape=(10, 20, 3),
+          dtype=np.uint16,
+          expected_shape=(10, 20, 3),
+      ),
+      dict(
+          testcase_name='uint8_color_resize',
+          input_shape=(10, 20, 3),
+          dtype=np.uint8,
+          expected_shape=(5, 10, 3),
+      ),
+      dict(
+          testcase_name='uint16_color_resize',
+          input_shape=(10, 20, 3),
+          dtype=np.uint16,
+          expected_shape=(20, 40, 3),
+      ),
+  ])
+  def test_resize_image_dimensions_maintains_dtype_and_ndim(
+      self, input_shape, dtype, expected_shape
+  ):
+    image = np.zeros(input_shape, dtype=dtype)
+    height, width = expected_shape[0:2]
+    image_dimensions = image_dimension_utils.ImageDimensions(width, height)
+    out_image = image_dimension_utils.resize_image_dimensions(
+        image, image_dimensions
+    )
+    self.assertEqual(out_image.shape, expected_shape)
+    self.assertEqual(out_image.dtype, dtype)
 
 
 if __name__ == '__main__':
