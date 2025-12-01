@@ -288,11 +288,7 @@ def _norm_ct_imaging(
       window = _Window(_DEFAULT_CT_WINDOW_CENTER, _DEFAULT_CT_WINDOW_WIDTH)
   # windowing will normalize imaging to uint16.
   # with dynamic range scaled across the windowed range.
-  pixel_array = _window(pixel_array, window)
-  if ds.PhotometricInterpretation == MONOCHROME1:
-    # windowing will normalize imaging input to range of uint16.
-    return np.iinfo(pixel_array.dtype).max - pixel_array
-  return pixel_array
+  return _window(pixel_array, window)
 
 
 def validate_samples_per_pixel(dcm: pydicom.FileDataset) -> None:

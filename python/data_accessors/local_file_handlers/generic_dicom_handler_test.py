@@ -500,8 +500,7 @@ class GenericDicomHandlerTest(parameterized.TestCase):
 
   @parameterized.named_parameters(
       dict(
-          testcase_name='DEFAULT_WINDOW_MONOCHROME2',
-          photometric_interpretation='MONOCHROME2',
+          testcase_name='DEFAULT_WINDOW',
           window={},
           expected=np.asarray(
               [[0, 0, 3932], [17039, 30146, 43253], [56360, 65535, 65535]],
@@ -509,17 +508,7 @@ class GenericDicomHandlerTest(parameterized.TestCase):
           ),
       ),
       dict(
-          testcase_name='DEFAULT_WINDOW_MONOCHROME1',
-          photometric_interpretation='MONOCHROME1',
-          window={},
-          expected=np.asarray(
-              [[65535, 65535, 61603], [48496, 35389, 22282], [9175, 0, 0]],
-              dtype=np.uint16,
-          ),
-      ),
-      dict(
-          testcase_name='CUSTOM_WINDOW_MONOCHROME2',
-          photometric_interpretation='MONOCHROME2',
+          testcase_name='CUSTOM_WINDOW',
           window={
               'radiology_dicom_window_level': {'center': 0, 'width': 1000}
           },
@@ -529,12 +518,10 @@ class GenericDicomHandlerTest(parameterized.TestCase):
           ),
       ),
   )
-  def test_ct_windowing_default_window_center(
-      self, photometric_interpretation, window, expected
-  ):
+  def test_ct_windowing_default_window_center(self, window, expected):
     with tempfile.TemporaryDirectory() as temp_dir:
       dcm_path = _mock_ct_dicom(
-          os.path.join(temp_dir, 'test.dcm'), photometric_interpretation
+          os.path.join(temp_dir, 'test.dcm'), 'MONOCHROME2'
       )
       result = list(_generic_dicom_handler.process_file([], window, dcm_path))
       self.assertLen(result, 1)
