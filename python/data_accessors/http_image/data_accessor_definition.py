@@ -89,6 +89,6 @@ def json_to_http_image(
     url = None
   if url is None or not isinstance(url, str) or not url:
     raise data_accessor_errors.InvalidRequestFieldError(
-        'Missing URL in Image URL Dict.'
+        'Missing URL in image_url dict.'
     )
   return HttpImage(credential_factory, url, instance, patch_coordinates)
