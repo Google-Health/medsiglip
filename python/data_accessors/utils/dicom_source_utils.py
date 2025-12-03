@@ -20,6 +20,7 @@ from typing import Any, List, Mapping
 
 from ez_wsi_dicomweb import credential_factory
 from ez_wsi_dicomweb import dicom_web_interface
+from ez_wsi_dicomweb import ez_wsi_errors
 from ez_wsi_dicomweb.ml_toolkit import dicom_path
 from ez_wsi_dicomweb.ml_toolkit import tags
 
@@ -119,7 +120,21 @@ def get_dicom_source_type(
     return _DicomSourceType(DicomDataSourceEnum.SLIDE_MICROSCOPY_IMAGE, [])
   dwi = dicom_web_interface.DicomWebInterface(auth)
   series_path = dcm_path.GetSeriesPath()
-  instances = dwi.get_instances(series_path)
+  try:
+    instances = dwi.get_instances(series_path)
+  except (
+      ez_wsi_errors.HttpForbiddenError,
+      ez_wsi_errors.HttpUnauthorizedError,
+  ) as exp:
+    raise data_accessor_errors.InvalidCredentialsError(
+        f'Credentials not accepted for listing DICOM instances for path: '
+        f'{series_path}.'
+    ) from exp
+  except ez_wsi_errors.HttpError as exp:
+    raise data_accessor_errors.HttpError(
+        f'HTTP error with status {exp.status_code} when listing DICOM instances'
+        f' for path: {series_path}.'
+    ) from exp
   if not instances:
     raise data_accessor_errors.InvalidRequestFieldError(
         f'No instances found for DICOM path: {series_path}.'
