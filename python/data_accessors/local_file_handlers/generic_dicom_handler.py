@@ -13,10 +13,9 @@
 # limitations under the License.
 """local handler for handling generic DICOM files."""
 
-import dataclasses
-import enum
+import abc
 import io
-from typing import Any, Iterator, Mapping, Optional, Sequence, Union
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence, Union
 
 from ez_wsi_dicomweb import dicom_frame_decoder
 import numpy as np
@@ -24,13 +23,11 @@ from PIL import ImageCms
 import pydicom
 import pydicom.errors
 
-from data_accessors import data_accessor_const
 from data_accessors import data_accessor_errors
 from data_accessors.local_file_handlers import abstract_handler
 from data_accessors.utils import dicom_source_utils
 from data_accessors.utils import icc_profile_utils
 from data_accessors.utils import image_dimension_utils
-from data_accessors.utils import json_validation_utils
 from data_accessors.utils import patch_coordinate as patch_coordinate_module
 from data_processing import image_utils
 
@@ -51,7 +48,7 @@ _IMPLICIT_VR_ENDIAN_TRANSFER_SYNTAX = '1.2.840.10008.1.2'
 _EXPLICIT_VR_ENDIAN_TRANSFER_SYNTAX = '1.2.840.10008.1.2.1'
 _DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN_TRANSFER_SYNTAX = '1.2.840.10008.1.2.1.99'
 
-_VALID_UNENCAPSULATED_DICOM_TRANSFER_SYNTAXES = frozenset([
+VALID_UNENCAPSULATED_DICOM_TRANSFER_SYNTAXES = frozenset([
     _IMPLICIT_VR_ENDIAN_TRANSFER_SYNTAX,
     _EXPLICIT_VR_ENDIAN_TRANSFER_SYNTAX,
     _DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN_TRANSFER_SYNTAX,
@@ -71,13 +68,181 @@ _SUPPORTED_UNENCAPSULATED_PHOTOMETRIC_INTERPRETATIONS = frozenset(
 _SUPPORTED_SAMPLES_PER_PIXEL = frozenset([1, 3])
 
 
-@dataclasses.dataclass(frozen=True)
-class _Window:
-  center: int
-  width: int
+class ImageTransform(metaclass=abc.ABCMeta):
+
+  @abc.abstractmethod
+  def apply(self, image: np.ndarray) -> np.ndarray:
+    """Returns the window operation on an dicom image."""
 
 
-class _MODALITY(enum.Enum):
+class ModalityDefaultImageTransform:
+  """Default window operation."""
+
+  def __init__(
+      self,
+      get_image_transform_op: Callable[
+          [Union[pydicom.Dataset, pydicom.FileDataset]],
+          Optional[ImageTransform],
+      ],
+  ):
+    self._get_image_transform_op = get_image_transform_op
+
+  def get_image_image_transform(
+      self, dcm: pydicom.FileDataset
+  ) -> Optional[ImageTransform]:
+    """Returns the default window operation for the dicom modality."""
+    return self._get_image_transform_op(dcm)
+
+
+_UINT8_TYPE = type(np.uint8)
+_UINT16_TYPE = type(np.uint16)
+
+
+class TraditionalWindow(ImageTransform):
+  """Traditional window operation used in CXR and traditional for CT images.
+
+  Background: The voxels encoded within CT imaging are typically expressed as
+  signed 16-bit hounsfield units (HU), one value per-voxel. CT images are
+  commonly visualized as a grayscale image. The imaging is typically windowed
+  for human reading tasks to increase the contrast across a task specific
+  diagnostic range.
+  """
+
+  def __init__(
+      self,
+      center: int,
+      width: int,
+      dtype: Optional[Union[_UINT8_TYPE, _UINT16_TYPE]] = None,
+  ):
+    self._center = center
+    self._width = width
+    self._default_type = dtype if dtype is not None else np.uint8
+    if self._default_type not in (np.uint8, np.uint16):
+      raise ValueError(
+          'Output dtype must be either uint8 or uint16, got'
+          f' {self._default_type}.'
+      )
+
+  @property
+  def center(self) -> int:
+    return self._center
+
+  @property
+  def width(self) -> int:
+    return self._width
+
+  def apply(self, image: np.ndarray) -> np.ndarray:
+    """Applies the Window operation and returns the windowed image.
+
+    Based on CXR embedding implementation in image_utils. implemented inline to
+    address bug in CXR implementation. * actual window range should be center +-
+    half width. * rounds interpolated value to nearest integer for better
+    precision.
+
+    Args:
+      image: An image to be windowed.containing signed integer pixels.
+
+    Returns:
+      Windowed image as numpy array.
+    """
+    iinfo = np.iinfo(self._default_type)
+    # Actual range is center - half width to center + half width.
+    # Actual number of pixels is width + 1.
+    # See https://radiopaedia.org/articles/windowing-ct?lang=us
+    half_window_width = self.width // 2
+    center = self.center
+    top_clip = center + half_window_width
+    bottom_clip = center - half_window_width
+    # Round prior to cast to minimize precision loss.
+    return np.round(
+        np.interp(
+            image.clip(bottom_clip, top_clip),
+            (bottom_clip, top_clip),
+            (0, iinfo.max),
+        ),
+        0,
+    ).astype(iinfo)
+
+
+class RGBWindow(ImageTransform):
+  """RGB channel-wise imaging to pack information into windowed image.
+
+  The image encoder used to transform CT imaging into MedGemma performed a
+  traditional windowing operation to encode multiple image windows into a
+  MedGemma input.
+
+  Background: The voxels encoded within CT imaging are typically expressed as
+  signed 16-bit hounsfield units (HU), one value per-voxel. CT images are
+  commonly visualized as a grayscale image. The imaging is typically windowed
+  for human reading tasks to increase the contrast across a task specific
+  diagnostic range.
+
+  MedGemma has was been trained to interpret CT imaging where the RGB channels
+  of input imaging correspond to a novel windowing representation to enable it
+  to interpret multiple representations of CT imaging simultaneously.
+  Specifically, MedGemma 1.5 has been trained with the components defined as
+  follows:
+
+  Red (component 0): Wide window; range: -1024 HU (air) to 1024 HU (above bone)
+  Green (component 1): Soft tissue window; range: 135 HU (fat) to 215 HU (start
+  of bone)
+  Blue (component 2): Brain window; range: 0 HU (water) to 80 HU (brain)
+  Because, each of the RGB channels in the prompt imaging correspond to a
+  windowing prompt imaging prepared using this method will visually appear
+  color.
+  """
+
+  def __init__(
+      self,
+      red_window: TraditionalWindow,
+      green_window: TraditionalWindow,
+      blue_window: TraditionalWindow,
+  ):
+    self._red_window = red_window
+    self._green_window = green_window
+    self._blue_window = blue_window
+
+  def apply(self, image: np.ndarray) -> np.ndarray:
+    red = self._red_window.apply(image)
+    green = self._green_window.apply(image)
+    blue = self._blue_window.apply(image)
+    return np.concatenate([red, green, blue], axis=-1)
+
+
+class MaxDynamicRangeImageTransform(ImageTransform):
+  """Default operation used to transform MRI imaging for model input.
+
+  MRI imaging is commonly expressed 16-bit values. Unlike CT the imaging is
+  typically not captured in a calibrated acquision, i.e. the voxel values have
+  reliative meaning only. MRI imaging is commonly transformed for visualization
+  by scaling the values across the dynamic range.
+  """
+
+  def __init__(self, dtype: Optional[Union[_UINT8_TYPE, _UINT16_TYPE]]):
+    self._output_dtype = dtype
+    if dtype not in (np.uint8, np.uint16):
+      raise ValueError(
+          f'Output dtype must be either uint8 or uint16, got {dtype}.'
+      )
+
+  def apply(self, image: np.ndarray) -> np.ndarray:
+    image = image.astype(np.float64)
+    image -= np.min(image)
+    image /= np.max(image)
+    image *= np.iinfo(self._output_dtype).max
+    np.round(image, 0, out=image)
+    return image.astype(self._output_dtype)
+
+
+# Default CT Window for MedGemma 1.0
+_MedGemma_1_CT_DEFAULT_WINDOW = RGBWindow(
+    TraditionalWindow(0, 2048),
+    TraditionalWindow(175, 80),
+    TraditionalWindow(40, 80),
+)
+
+
+class _MODALITY:
   """Modality Coded Values."""
 
   CR = 'CR'  # Computed Radiography
@@ -86,25 +251,65 @@ class _MODALITY(enum.Enum):
   SM = 'SM'  # Slide Microscopy
   XC = 'XC'  # External Camera
   CT = 'CT'  # Computed Tomography
+  MR = 'MR'  # Magnetic Resonance
 
 
-_CXR_MODALITIES = {_MODALITY.CR.value, _MODALITY.DX.value}
-_MICROSCOPY_MODALITIES = {_MODALITY.SM.value, _MODALITY.GM.value}
+_CXR_MODALITIES = (_MODALITY.CR, _MODALITY.DX)
+_CT_AND_MRI_MODALITIES = (_MODALITY.CT, _MODALITY.MR)
+_WINDOWED_MODALITIES = _CT_AND_MRI_MODALITIES + _CXR_MODALITIES
+_MICROSCOPY_MODALITIES = (_MODALITY.SM, _MODALITY.GM)
+_CT_SOP_CLASS_UIDS = frozenset([
+    '1.2.840.10008.5.1.4.1.1.2',
+    '1.2.840.10008.5.1.4.1.1.2.1',
+    '1.2.840.10008.5.1.4.1.1.2.2',
+])
+
+_MR_SOP_CLASS_UIDS = frozenset([
+    '1.2.840.10008.5.1.4.1.1.4',
+    '1.2.840.10008.5.1.4.1.1.4.1',
+    '1.2.840.10008.5.1.4.1.1.4.4',
+])
+_SM_SOP_CLASS_UIDS = frozenset([
+    '1.2.840.10008.5.1.4.1.1.77.1.3',
+    '1.2.840.10008.5.1.4.1.1.77.1.2',
+    '1.2.840.10008.5.1.4.1.1.77.1.6',
+])
+_DX_SOP_CLASS_UIDS = frozenset([
+    '1.2.840.10008.5.1.4.1.1.1.1',
+    '1.2.840.10008.5.1.4.1.1.1.1.1',
+    '1.2.840.10008.5.1.4.1.1.1.2',
+    '1.2.840.10008.5.1.4.1.1.1.2.1',
+    '1.2.840.10008.5.1.4.1.1.1.3',
+    '1.2.840.10008.5.1.4.1.1.1.3.1',
+])
 
 
-def _validate_modality_supported(dcm: pydicom.FileDataset) -> None:
+def infer_modality_from_sop_class_uid(sop_class_uid: str) -> str:
+  """Infers modality from SOP Class UID."""
+  if sop_class_uid in _CT_SOP_CLASS_UIDS:
+    return _MODALITY.CT
+  if sop_class_uid in _MR_SOP_CLASS_UIDS:
+    return _MODALITY.MR
+  if sop_class_uid in _SM_SOP_CLASS_UIDS:
+    return _MODALITY.SM
+  if sop_class_uid == '1.2.840.10008.5.1.4.1.1.1':
+    return _MODALITY.CR
+  if sop_class_uid in _DX_SOP_CLASS_UIDS:
+    return _MODALITY.DX
+  return ''
+
+
+def _validate_modality_supported(modality: str) -> None:
   """Validates DICOM modality is supported."""
-  try:
-    modality = dcm.Modality
-  except (AttributeError, ValueError, TypeError) as _:
-    raise data_accessor_errors.DicomError(
-        'DICOM missing modality tag metadata.'
-    )
-  if modality in _CXR_MODALITIES or modality in _MICROSCOPY_MODALITIES:
+  if modality in _CXR_MODALITIES:
     return
-  if modality == _MODALITY.XC.value:
+  if modality in _MICROSCOPY_MODALITIES:
     return
-  if modality == _MODALITY.CT.value:
+  if modality in _MODALITY.XC:
+    return
+  if modality == _MODALITY.CT:
+    return
+  if modality == _MODALITY.MR:
     return
   raise data_accessor_errors.DicomError(
       f'DICOM encodes a unsupported Modality; Modality: {modality}.'
@@ -113,7 +318,7 @@ def _validate_modality_supported(dcm: pydicom.FileDataset) -> None:
 
 def validate_transfer_syntax(dcm: pydicom.FileDataset) -> None:
   transfer_syntax_uid = dcm.file_meta.TransferSyntaxUID
-  if transfer_syntax_uid in _VALID_UNENCAPSULATED_DICOM_TRANSFER_SYNTAXES:
+  if transfer_syntax_uid in VALID_UNENCAPSULATED_DICOM_TRANSFER_SYNTAXES:
     return
   if dicom_frame_decoder.can_decompress_dicom_transfer_syntax(
       transfer_syntax_uid
@@ -206,53 +411,30 @@ def _rescale_cxr_dynamic_range(image_bytes: np.ndarray) -> np.ndarray:
     ) from exp
 
 
-def _window(
-    image: np.ndarray,
-    window: _Window,
-) -> np.ndarray:
-  """Applies the Window operation on an integer image.
-
-  Based on CXR embedding implementation in image_utils.
-  implemented inline to address bug in CXR implementation.
-  * actual window range should be center +- half width.
-  * rounds interpolated value to nearest integer for better precision.
-
-  Args:
-    image: An image to be windowed.containing signed integer pixels.
-    window: Window to apply.
-
-  Returns:
-    Windowed image as numpy array.
-  """
-  iinfo = np.iinfo(np.uint16)
-  # Actual range is center - half width to center + half width.
-  # Actual number of pixels is width + 1.
-  # See https://radiopaedia.org/articles/windowing-ct?lang=us
-  half_window_width = window.width // 2
-  top_clip = window.center + half_window_width
-  bottom_clip = window.center - half_window_width
-  # Round prior to cast to minimize precision loss.
-  return np.round(
-      np.interp(
-          image.clip(bottom_clip, top_clip),
-          (bottom_clip, top_clip),
-          (0, iinfo.max),
-      ),
-      0,
-  ).astype(iinfo)
+def _default_cxr_window_op(
+    dcm: pydicom.Dataset,
+) -> Optional[ImageTransform]:
+  """Returns default window operation for CXR imaging."""
+  if _WINDOW_WIDTH in dcm and _WINDOW_CENTER in dcm:
+    return TraditionalWindow(dcm.WindowCenter, dcm.WindowWidth)
+  return None
 
 
 def _norm_cxr_imaging(
-    window: Optional[_Window], arr: np.ndarray, ds: pydicom.FileDataset
+    window: Optional[ImageTransform],
+    arr: np.ndarray,
+    ds: pydicom.FileDataset,
 ) -> np.ndarray:
   """Applies data handling from pydicom."""
   pixel_array = pydicom.pixels.processing.apply_modality_lut(arr, ds)
-  if window is None and _WINDOW_WIDTH in ds and _WINDOW_CENTER in ds:
-    window = _Window(ds.WindowCenter, ds.WindowWidth)
   if window is not None:
     # windowing will normalize imaging to uint16.
     # with dynamic range scaled across the windowed range.
-    pixel_array = _window(pixel_array, window)
+    if isinstance(window, RGBWindow):
+      raise data_accessor_errors.InvalidRequestFieldError(
+          'Invalid windowing configuration for CXR imaging.'
+      )
+    pixel_array = window.apply(pixel_array)
   if pixel_array.dtype == np.float64:
     # if pixel array is altered by the LUT will be transformed to float64.
     # https://pydicom.github.io/pydicom/dev/reference/generated/pydicom.pixels.apply_modality_lut.html
@@ -265,16 +447,33 @@ def _norm_cxr_imaging(
   return pixel_array
 
 
-def _norm_ct_imaging(
-    window: Optional[_Window], arr: np.ndarray, ds: pydicom.FileDataset
+def _default_ct_volume_window_op(unused_dcm: pydicom.Dataset) -> RGBWindow:
+  """Returns default window operation for CT imaging."""
+  return _MedGemma_1_CT_DEFAULT_WINDOW
+
+
+def _default_mri_volume_window_op(
+    dcm: pydicom.Dataset,
+) -> Union[TraditionalWindow, MaxDynamicRangeImageTransform]:
+  """Returns default window operation for MRI imaging."""
+  if _WINDOW_WIDTH in dcm and _WINDOW_CENTER in dcm:
+    return TraditionalWindow(dcm.WindowCenter, dcm.WindowWidth)
+  return MaxDynamicRangeImageTransform(np.uint8)
+
+
+def _norm_radiology_volume_imaging(
+    window: Optional[ImageTransform],
+    arr: np.ndarray,
+    ds: pydicom.FileDataset,
 ) -> np.ndarray:
   """Applies data handling from pydicom."""
   # Not applying ModalityLUTSequence on CT images.
   has_rescale_slope = 'RescaleSlope' in ds
   has_rescale_intercept = 'RescaleIntercept' in ds
   if has_rescale_slope and has_rescale_intercept:
-    pixel_array = arr.astype(np.float64) * ds.RescaleSlope
-    pixel_array += ds.RescaleIntercept
+    pixel_array = arr.astype(np.float64) * float(ds.RescaleSlope)
+    pixel_array += float(ds.RescaleIntercept)
+    pixel_array = np.round(pixel_array, 0).astype(arr.dtype)
   elif has_rescale_slope or has_rescale_intercept:
     raise data_accessor_errors.DicomError(
         'DICOM instance is missing RescaleSlope or RescaleIntercept tags.'
@@ -282,13 +481,17 @@ def _norm_ct_imaging(
   else:
     pixel_array = arr
   if window is None:
-    if _WINDOW_WIDTH in ds and _WINDOW_CENTER in ds:
-      window = _Window(ds.WindowCenter, ds.WindowWidth)
-    else:
-      window = _Window(_DEFAULT_CT_WINDOW_CENTER, _DEFAULT_CT_WINDOW_WIDTH)
+    # This is a currently largely a internal error. At the time of writing it
+    # is expected that all processed radiology modalities will use a default
+    # defined windowing operation. In the future it is expected that we will
+    # support user defined windowing operations. When that occures this
+    # would become a user facing error.
+    raise data_accessor_errors.InvalidRequestFieldError(
+        'Radiology volume imaging is missing a windowing configuration.'
+    )
   # windowing will normalize imaging to uint16.
   # with dynamic range scaled across the windowed range.
-  return _window(pixel_array, window)
+  return window.apply(pixel_array)
 
 
 def validate_samples_per_pixel(dcm: pydicom.FileDataset) -> None:
@@ -361,30 +564,47 @@ def validate_unencapsulated_photometric_interpretation(
     )
 
 
-def _parse_window(base_request: Mapping[str, Any]) -> Optional[_Window]:
-  """Parse window from base request."""
-  base_request = base_request.get(
-      data_accessor_const.InstanceJsonKeys.RADIOLOGY_DICOM_WINDOW_LEVEL
-  )
-  if base_request is None:
-    return None
+# Define default modality windowing operations
+_DEFAULT_MODALITY_IMAGE_TRANSFORMS = {
+    _MODALITY.CR: ModalityDefaultImageTransform(_default_cxr_window_op),
+    _MODALITY.DX: ModalityDefaultImageTransform(_default_cxr_window_op),
+    _MODALITY.CT: ModalityDefaultImageTransform(_default_ct_volume_window_op),
+    _MODALITY.MR: ModalityDefaultImageTransform(_default_mri_volume_window_op),
+}
+
+
+def _get_dicom_modality(dcm: pydicom.FileDataset) -> str:
   try:
-    base_request = json_validation_utils.validate_str_key_dict(base_request)
-    center = base_request.get(
-        data_accessor_const.InstanceJsonKeys.WINDOW_CENTER
-    )
-    width = base_request.get(data_accessor_const.InstanceJsonKeys.WINDOW_WIDTH)
-    if center is not None and width is not None:
-      center = json_validation_utils.validate_int(center)
-      width = json_validation_utils.validate_int(width)
-      return _Window(center, width)
-    raise data_accessor_errors.InvalidRequestFieldError(
-        'Invalid request; WindowCenter and WindowWidth must both be specified.'
-    )
-  except json_validation_utils.ValidationError as exp:
-    raise data_accessor_errors.InvalidRequestFieldError(
-        'Request contains an incorrectly formatted window_level parameter.'
-    ) from exp
+    modality = dcm.Modality
+    if modality:
+      return modality
+  except (AttributeError, ValueError, TypeError) as _:
+    pass
+  modality = infer_modality_from_sop_class_uid(dcm.SOPClassUID)
+  if modality:
+    return modality
+  raise data_accessor_errors.DicomError(
+      'DICOM missing a modality tag metadata with a defined value.'
+  )
+
+
+def _get_modality_image_transform(
+    dcm: pydicom.FileDataset,
+    modality: str,
+    modality_default_image_transform: Mapping[
+        str, ModalityDefaultImageTransform
+    ],
+) -> Optional[ImageTransform]:
+  """Get window from base request or modality default window."""
+  if modality not in _WINDOWED_MODALITIES:
+    return None
+  modality_default_image_transform_dict = (
+      _DEFAULT_MODALITY_IMAGE_TRANSFORMS
+      | dict(modality_default_image_transform)
+  )
+  return modality_default_image_transform_dict[
+      modality
+  ].get_image_image_transform(dcm)
 
 
 def decode_dicom_image(
@@ -393,14 +613,19 @@ def decode_dicom_image(
     patch_coordinates: Sequence[patch_coordinate_module.PatchCoordinate],
     resize_image_dimensions: Optional[image_dimension_utils.ImageDimensions],
     patch_required_to_be_fully_in_source_image: bool,
-    base_request: Mapping[str, Any],
+    modality_default_image_transform: Mapping[
+        str, ModalityDefaultImageTransform
+    ],
 ) -> Iterator[np.ndarray]:
   """Decode DICOM image and return decoded image bytes."""
-  window = _parse_window(base_request)
-  _validate_modality_supported(dcm)
+  modality = _get_dicom_modality(dcm)
+  _validate_modality_supported(modality)
   validate_transfer_syntax(dcm)
   validate_samples_per_pixel(dcm)
   _validate_number_of_frames(dcm)
+  image_transform = _get_modality_image_transform(
+      dcm, modality, modality_default_image_transform
+  )
   try:
     encapsulated_dicom = (
         dicom_frame_decoder.can_decompress_dicom_transfer_syntax(
@@ -445,18 +670,15 @@ def decode_dicom_image(
   decoded_image_bytes = _transform_image_to_target_icc_profile(
       decoded_image_bytes, compressed_image_bytes, dcm, target_icc_profile
   )
-  if (
-      dcm.Modality in _CXR_MODALITIES
-      and decoded_image_bytes.ndim == 3
-      and decoded_image_bytes.shape[2] == 1
-  ):
-    decoded_image_bytes = _norm_cxr_imaging(window, decoded_image_bytes, dcm)
-  elif (
-      dcm.Modality in _MODALITY.CT.value
-      and decoded_image_bytes.ndim == 3
-      and decoded_image_bytes.shape[2] == 1
-  ):
-    decoded_image_bytes = _norm_ct_imaging(window, decoded_image_bytes, dcm)
+  if decoded_image_bytes.ndim == 3 and decoded_image_bytes.shape[2] == 1:
+    if modality in _CXR_MODALITIES:
+      decoded_image_bytes = _norm_cxr_imaging(
+          image_transform, decoded_image_bytes, dcm
+      )
+    elif modality in _CT_AND_MRI_MODALITIES:
+      decoded_image_bytes = _norm_radiology_volume_imaging(
+          image_transform, decoded_image_bytes, dcm
+      )
   if resize_image_dimensions is not None:
     decoded_image_bytes = image_dimension_utils.resize_image_dimensions(
         decoded_image_bytes, resize_image_dimensions
@@ -478,6 +700,19 @@ def decode_dicom_image(
 
 class GenericDicomHandler(abstract_handler.AbstractHandler):
   """Reads a generic DICOM image from file system. Returns None on failure."""
+
+  def __init__(
+      self,
+      modality_default_image_transform: Optional[
+          Mapping[str, ModalityDefaultImageTransform]
+      ] = None,
+  ):
+    super().__init__()
+    self._modality_default_image_transform = (
+        modality_default_image_transform
+        if modality_default_image_transform is not None
+        else {}
+    )
 
   def process_file(
       self,
@@ -519,7 +754,7 @@ class GenericDicomHandler(abstract_handler.AbstractHandler):
             instance_patch_coordinates,
             resize_image_dimensions,
             patch_required_to_be_fully_in_source_image,
-            base_request,
+            self._modality_default_image_transform,
         )
     except pydicom.errors.InvalidDicomError:
       # The handler is purposefully eating the message here.

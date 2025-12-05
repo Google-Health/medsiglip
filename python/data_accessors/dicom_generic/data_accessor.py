@@ -15,7 +15,7 @@
 import contextlib
 import os
 import tempfile
-from typing import Iterator
+from typing import Iterator, Mapping, Optional
 
 from ez_wsi_dicomweb import dicom_frame_decoder
 from ez_wsi_dicomweb import dicom_web_interface
@@ -83,6 +83,9 @@ def _download_dicom_instance(
 def _get_dicom_image(
     instance: data_accessor_definition.DicomGenericImage,
     local_file_path: str,
+    modality_default_image_transform: Mapping[
+        str, generic_dicom_handler.ModalityDefaultImageTransform
+    ],
 ) -> Iterator[np.ndarray]:
   """Returns image patch bytes from DICOM series."""
   extensions = json_validation_utils.validate_str_key_dict(
@@ -113,7 +116,7 @@ def _get_dicom_image(
             instance.patch_coordinates,
             resize_image_dimensions,
             patch_required_to_be_fully_in_source_image,
-            instance.base_request,
+            modality_default_image_transform,
         )
     except pydicom.errors.InvalidDicomError as exp:
       raise data_accessor_errors.DicomError(
@@ -131,9 +134,17 @@ class DicomGenericData(
   def __init__(
       self,
       instance_class: data_accessor_definition.DicomGenericImage,
+      modality_default_image_transform: Optional[
+          Mapping[str, generic_dicom_handler.ModalityDefaultImageTransform]
+      ] = None,
   ):
     super().__init__(instance_class)
     self._local_file_path = ''
+    self._modality_default_image_transform = (
+        modality_default_image_transform
+        if modality_default_image_transform is not None
+        else {}
+    )
 
   @contextlib.contextmanager
   def _reset_local_file_path(self, *args, **kwds):
@@ -161,7 +172,11 @@ class DicomGenericData(
     stack.enter_context(self._reset_local_file_path())
 
   def data_iterator(self) -> Iterator[np.ndarray]:
-    return _get_dicom_image(self.instance, self._local_file_path)
+    return _get_dicom_image(
+        self.instance,
+        self._local_file_path,
+        self._modality_default_image_transform,
+    )
 
   def is_accessor_data_embedded_in_request(self) -> bool:
     """Returns true if data is inline with request."""

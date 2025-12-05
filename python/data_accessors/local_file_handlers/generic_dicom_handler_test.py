@@ -82,7 +82,6 @@ def _mock_ct_dicom(
     image_pixels = np.zeros((3, 3), dtype=np.int16)
     for i in range(9):
       image_pixels[int(i // 3), int(i % 3)] = (4000 * i / 8) - 2000
-    print(image_pixels)
     dcm.PixelData = image_pixels.tobytes()
     dcm.save_as(path)
     return path
@@ -498,38 +497,36 @@ class GenericDicomHandlerTest(parameterized.TestCase):
       ):
         list(_generic_dicom_handler.process_file([], {}, dcm_path))
 
-  @parameterized.named_parameters(
-      dict(
-          testcase_name='DEFAULT_WINDOW',
-          window={},
-          expected=np.asarray(
-              [[0, 0, 3932], [17039, 30146, 43253], [56360, 65535, 65535]],
-              dtype=np.uint16,
-          ),
-      ),
-      dict(
-          testcase_name='CUSTOM_WINDOW',
-          window={
-              'radiology_dicom_window_level': {'center': 0, 'width': 1000}
-          },
-          expected=np.asarray(
-              [[0, 0, 0], [0, 32768, 65535], [65535, 65535, 65535]],
-              dtype=np.uint16,
-          ),
-      ),
-  )
-  def test_ct_windowing_default_window_center(self, window, expected):
+  def test_alternative_windowing(self):
+    handler = generic_dicom_handler.GenericDicomHandler({
+        'CT': generic_dicom_handler.ModalityDefaultImageTransform(
+            get_image_transform_op=lambda dcm: generic_dicom_handler.TraditionalWindow(
+                dcm.WindowCenter, dcm.WindowWidth
+            ),
+        )
+    })
     with tempfile.TemporaryDirectory() as temp_dir:
       dcm_path = _mock_ct_dicom(
-          os.path.join(temp_dir, 'test.dcm'), 'MONOCHROME2'
+          os.path.join(temp_dir, 'test.dcm'),
+          'MONOCHROME2',
+          0,
+          1000,
       )
-      result = list(_generic_dicom_handler.process_file([], window, dcm_path))
+      result = list(handler.process_file([], {}, dcm_path))
       self.assertLen(result, 1)
-      result = result[0]
-      result = np.squeeze(result, axis=-1)
-      np.testing.assert_array_equal(result, expected)
+      np.testing.assert_array_equal(
+          np.squeeze(result[0], axis=-1),
+          np.asarray(
+              [
+                  [0, 0, 0],
+                  [0, 128, 255],
+                  [255, 255, 255],
+              ],
+              dtype=np.uint8,
+          ),
+      )
 
-  def test_ct_windowing_embedded_window_center(self):
+  def test_default_ct_windowing_rgb_window(self):
     with tempfile.TemporaryDirectory() as temp_dir:
       dcm_path = _mock_ct_dicom(
           os.path.join(temp_dir, 'test.dcm'),
@@ -539,38 +536,107 @@ class GenericDicomHandlerTest(parameterized.TestCase):
       )
       result = list(_generic_dicom_handler.process_file([], {}, dcm_path))
       self.assertLen(result, 1)
-      result = result[0]
-      result = np.squeeze(result, axis=-1)
       np.testing.assert_array_equal(
-          result,
+          result[0],
           np.asarray(
-              [[0, 0, 0], [0, 32768, 65535], [65535, 65535, 65535]],
-              dtype=np.uint16,
+              [
+                  [[0, 0, 0], [0, 0, 0], [3, 0, 0]],
+                  [[65, 0, 0], [128, 0, 0], [190, 255, 255]],
+                  [[252, 255, 255], [255, 255, 255], [255, 255, 255]],
+              ],
+              dtype=np.uint8,
           ),
       )
 
   @parameterized.named_parameters(
-      dict(
-          testcase_name='radiology_dicom_window_level_not_dict',
-          window={'radiology_dicom_window_level': 'not_dict'},
-      ),
-      dict(
-          testcase_name='missing_center',
-          window={'radiology_dicom_window_level': {'width': 1000}},
-      ),
-      dict(
-          testcase_name='missing_width',
-          window={'radiology_dicom_window_level': {'center': 0}},
-      ),
+      dict(testcase_name='uint16_data', dtype=np.uint16),
+      dict(testcase_name='uint8_data', dtype=np.uint8),
   )
-  def test_parse_window_raises(self, window):
-    with tempfile.TemporaryDirectory() as temp_dir:
-      dcm_path = _mock_ct_dicom(
-          os.path.join(temp_dir, 'test.dcm'),
-          'MONOCHROME2',
-      )
-      with self.assertRaises(data_accessor_errors.InvalidRequestFieldError):
-        list(_generic_dicom_handler.process_file([], window, dcm_path))
+  def test_default_window(self, dtype):
+    data = np.zeros((10, 10, 1), dtype=np.int16)
+    for i in range(10):
+      data[i, :] = -1000 + 200 * i
+    window = generic_dicom_handler.TraditionalWindow(0, 500, dtype)
+    expected = np.clip(data, -250, 250) + 250
+    expected = (expected.astype(np.float64) / 500) * np.iinfo(dtype).max
+    expected = np.round(expected, 0).astype(dtype)
+    data = window.apply(data)
+    np.testing.assert_array_equal(data, expected)
+
+  def test_rgb_window(self):
+    data = np.zeros((10, 10, 1), dtype=np.int16)
+    for i in range(10):
+      data[i, :] = -1000 + 200 * i
+    window = generic_dicom_handler.RGBWindow(
+        generic_dicom_handler.TraditionalWindow(0, 500, np.uint8),
+        generic_dicom_handler.TraditionalWindow(175, 80, np.uint8),
+        generic_dicom_handler.TraditionalWindow(40, 80, np.uint8),
+    )
+    red = np.clip(data, -250, 250) + 250
+    red = (red.astype(np.float64) / 500) * np.iinfo(np.uint8).max
+    red = np.round(red, 0).astype(np.uint8)
+    green = np.clip(data, 135, 215) - 135
+    green = (green.astype(np.float64) / 80) * np.iinfo(np.uint8).max
+    green = np.round(green, 0).astype(np.uint8)
+    blue = np.clip(data, 0, 80)
+    blue = (blue.astype(np.float64) / 80) * np.iinfo(np.uint8).max
+    blue = np.round(blue, 0).astype(np.uint8)
+    data = window.apply(data)
+    np.testing.assert_array_equal(
+        data, np.concatenate([red, green, blue], axis=-1)
+    )
+
+  @parameterized.named_parameters(
+      dict(testcase_name='uint16_data', dtype=np.uint16),
+      dict(testcase_name='uint8_data', dtype=np.uint8),
+  )
+  def test_max_dynamic_range_window(self, dtype):
+    data = np.zeros((10, 10, 1), dtype=np.int16)
+    for i in range(10):
+      data[i, :] = -1000 + 200 * i
+    window = generic_dicom_handler.MaxDynamicRangeImageTransform(dtype=dtype)
+    expected = data - np.min(data)
+    expected = expected.astype(np.float64) / np.max(expected)
+    expected = expected * np.iinfo(dtype).max
+    expected = np.round(expected, 0).astype(dtype)
+    data = window.apply(data)
+    np.testing.assert_array_equal(data, expected)
+
+  def test_max_dynamic_range_window_raises_invalid_dtype(self):
+    with self.assertRaisesRegex(
+        ValueError, 'Output dtype must be either uint8 or uint16, .*'
+    ):
+      generic_dicom_handler.MaxDynamicRangeImageTransform(dtype=np.int32)
+
+  def test_default_window_raises_invalid_dtype(self):
+    with self.assertRaisesRegex(
+        ValueError, 'Output dtype must be either uint8 or uint16, .*'
+    ):
+      generic_dicom_handler.TraditionalWindow(4, 4, dtype=np.int32)
+
+  @parameterized.parameters([
+      dict(uid='1.2.840.10008.5.1.4.1.1.2', modality='CT'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.2.1', modality='CT'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.2.2', modality='CT'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.4', modality='MR'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.4.1', modality='MR'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.4.4', modality='MR'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.77.1.3', modality='SM'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.77.1.2', modality='SM'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.77.1.6', modality='SM'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.1.1', modality='DX'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.1.1.1', modality='DX'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.1.2', modality='DX'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.1.2.1', modality='DX'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.1.3', modality='DX'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.1.3.1', modality='DX'),
+      dict(uid='1.2.840.10008.5.1.4.1.1.1', modality='CR'),
+      dict(uid='1.2.840.9999.5.1.4.1.1.1', modality=''),
+  ])
+  def test_infer_modality_from_sop_class_uid(self, uid, modality):
+    self.assertEqual(
+        generic_dicom_handler.infer_modality_from_sop_class_uid(uid), modality
+    )
 
 
 if __name__ == '__main__':
