@@ -81,7 +81,24 @@ def json_to_generic_gcs_image(
         f'Invalid patch coordinate; {exp}; {instance_error_msg}'
     ) from exp
 
-  gcs_uri = instance.get(_InstanceJsonKeys.GCS_URI, '')
+  if _InstanceJsonKeys.GCS_SOURCE in instance:
+    gcs_uri = instance.get(_InstanceJsonKeys.GCS_SOURCE, '')
+    if isinstance(gcs_uri, list):
+      if not gcs_uri:
+        raise data_accessor_errors.InvalidRequestFieldError(
+            'gcs_source is an empty list.'
+        )
+      if len(gcs_uri) > 1:
+        raise data_accessor_errors.InvalidRequestFieldError(
+            'Endpoint does not support definitions with multiple GCS URIs'
+            ' in a gcs_source.'
+        )
+      gcs_uri = gcs_uri[0]
+  elif _InstanceJsonKeys.GCS_URI in instance:
+    # Legacy support for decoding GCS_URI used in MedSigLip Endpoint.
+    gcs_uri = instance.get(_InstanceJsonKeys.GCS_URI, '')
+  else:
+    raise data_accessor_errors.InvalidRequestFieldError('GCS URI not defined.')
   try:
     gcs_uri = json_validation_utils.validate_not_empty_str(gcs_uri)
   except ValueError as exp:
@@ -105,6 +122,7 @@ def json_to_generic_gcs_image(
     error_msg = _generate_instance_metadata_error_string(
         instance,
         _InstanceJsonKeys.GCS_URI,
+        _InstanceJsonKeys.GCS_SOURCE,
         _InstanceJsonKeys.BEARER_TOKEN,
         _InstanceJsonKeys.EXTENSIONS,
     )

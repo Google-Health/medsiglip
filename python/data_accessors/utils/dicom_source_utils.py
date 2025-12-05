@@ -68,19 +68,41 @@ def _get_instance_dicom_path(
     instance: Mapping[str, Any],
 ) -> dicom_path.Path:
   """Returns normalized instance DICOM path."""
-  dicomweb_uri = instance[_InstanceJsonKeys.DICOM_WEB_URI]
-  if not isinstance(dicomweb_uri, str) or not dicomweb_uri:
-    raise data_accessor_errors.InvalidRequestFieldError('Invalid DICOMweb uri.')
-  json_validation_utils.validate_not_empty_str(dicomweb_uri)
+  if _InstanceJsonKeys.DICOM_SOURCE in instance:
+    instance_path = instance.get(_InstanceJsonKeys.DICOM_SOURCE)
+    if isinstance(instance_path, list):
+      if not instance_path:
+        raise data_accessor_errors.InvalidRequestFieldError(
+            'dicom_source is an empty list.'
+        )
+      if len(instance_path) > 1:
+        raise data_accessor_errors.InvalidRequestFieldError(
+            'Endpoint does not support definitions with multiple DICOMweb URIs'
+            ' in a dicom_source.'
+        )
+      instance_path = instance_path[0]
+  elif _InstanceJsonKeys.DICOM_WEB_URI in instance:
+    # Legacy support for decoding DICOM_WEB_URI used in MedSigLip Endpoint.
+    instance_path = instance.get(_InstanceJsonKeys.DICOM_WEB_URI)
+  else:
+    raise data_accessor_errors.InvalidRequestFieldError(
+        'DICOM path not defined.'
+    )
   try:
-    instance_path = dicom_path.FromString(dicomweb_uri)
+    json_validation_utils.validate_not_empty_str(instance_path)
+  except json_validation_utils.ValidationError as exp:
+    raise data_accessor_errors.InvalidRequestFieldError(
+        'Invalid DICOM path.'
+    ) from exp
+  try:
+    instance_path = dicom_path.FromString(instance_path)
   except ValueError as exp:
     raise data_accessor_errors.InvalidRequestFieldError(
-        'Invalid DICOMweb uri.'
+        f'Invalid DICOMweb uri "{instance_path}".'
     ) from exp
   if instance_path.type != dicom_path.Type.INSTANCE:
     raise data_accessor_errors.InvalidRequestFieldError(
-        'DICOM path is not a instance instance path.'
+        f'DICOM path "{instance_path}" does not define a SOP instance.'
     )
   return instance_path
 

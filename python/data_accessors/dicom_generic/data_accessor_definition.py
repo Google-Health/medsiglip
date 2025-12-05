@@ -20,6 +20,7 @@ from typing import Any, List, Mapping
 
 from ez_wsi_dicomweb import credential_factory as credential_factory_module
 from ez_wsi_dicomweb import dicom_web_interface
+from ez_wsi_dicomweb.ml_toolkit import dicom_path
 
 from data_accessors import data_accessor_const
 from data_accessors import data_accessor_errors
@@ -82,13 +83,42 @@ def json_to_generic_dicom_image(
     raise data_accessor_errors.InvalidRequestFieldError(
         f'Invalid patch coordinate; {exp}; {instance_error_msg}'
     ) from exp
-  try:
-    instance_path = json_validation_utils.validate_not_empty_str(
-        instance.get(_InstanceJsonKeys.DICOM_WEB_URI)
+
+  if _InstanceJsonKeys.DICOM_SOURCE in instance:
+    instance_path = instance.get(_InstanceJsonKeys.DICOM_SOURCE)
+    if isinstance(instance_path, list):
+      if not instance_path:
+        raise data_accessor_errors.InvalidRequestFieldError(
+            'dicom_source is an empty list.'
+        )
+      if len(instance_path) > 1:
+        raise data_accessor_errors.InvalidRequestFieldError(
+            'Endpoint does not support definitions with multiple DICOMweb URIs'
+            ' in a dicom_source.'
+        )
+      instance_path = instance_path[0]
+  elif _InstanceJsonKeys.DICOM_WEB_URI in instance:
+    # Legacy support for decoding DICOM_WEB_URI used in MedSigLip Endpoint.
+    instance_path = instance.get(_InstanceJsonKeys.DICOM_WEB_URI)
+  else:
+    raise data_accessor_errors.InvalidRequestFieldError(
+        'DICOM path not defined.'
     )
+  try:
+    instance_path = json_validation_utils.validate_not_empty_str(instance_path)
   except json_validation_utils.ValidationError as exp:
     raise data_accessor_errors.InvalidRequestFieldError(
         'Invalid DICOM path.'
+    ) from exp
+  try:
+    if dicom_path.FromString(instance_path).type != dicom_path.Type.INSTANCE:
+      raise data_accessor_errors.InvalidRequestFieldError(
+          f'Unsupported DICOM source "{instance_path}". Required to define a'
+          ' DICOM SOP Instance.'
+      )
+  except ValueError as exp:
+    raise data_accessor_errors.InvalidRequestFieldError(
+        f'Invalid DICOMweb uri "{instance_path}".'
     ) from exp
   if len(dicom_instances_metadata) > 1:
     raise data_accessor_errors.InvalidRequestFieldError(
@@ -106,6 +136,7 @@ def json_to_generic_dicom_image(
     error_msg = _generate_instance_metadata_error_string(
         instance,
         _InstanceJsonKeys.DICOM_WEB_URI,
+        _InstanceJsonKeys.DICOM_SOURCE,
         _InstanceJsonKeys.BEARER_TOKEN,
         _InstanceJsonKeys.EXTENSIONS,
     )

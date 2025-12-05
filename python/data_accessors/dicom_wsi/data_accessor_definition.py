@@ -98,15 +98,44 @@ def json_to_dicom_wsi_image(
     raise data_accessor_errors.InvalidRequestFieldError(
         f'Invalid patch coordinate; {exp}; {instance_error_msg}'
     ) from exp
-  try:
-    dcm_path = json_validation_utils.validate_not_empty_str(
-        instance.get(_InstanceJsonKeys.DICOM_WEB_URI)
+
+  if _InstanceJsonKeys.DICOM_SOURCE in instance:
+    dcm_path = instance.get(_InstanceJsonKeys.DICOM_SOURCE)
+    if isinstance(dcm_path, list):
+      if not dcm_path:
+        raise data_accessor_errors.InvalidRequestFieldError(
+            'dicom_source is an empty list.'
+        )
+      if len(dcm_path) > 1:
+        raise data_accessor_errors.InvalidRequestFieldError(
+            'Endpoint does not support definitions with multiple digital'
+            ' pathology DICOMweb URIs in a dicom_source.'
+        )
+      dcm_path = dcm_path[0]
+  elif _InstanceJsonKeys.DICOM_WEB_URI in instance:
+    # Legacy support for decoding DICOM_WEB_URI used in MedSigLip Endpoint.
+    dcm_path = instance.get(_InstanceJsonKeys.DICOM_WEB_URI)
+  else:
+    raise data_accessor_errors.InvalidRequestFieldError(
+        'DICOM path not defined.'
     )
+  try:
+    dcm_path = json_validation_utils.validate_not_empty_str(dcm_path)
   except json_validation_utils.ValidationError as exp:
     raise data_accessor_errors.InvalidRequestFieldError(
         'Invalid DICOM path.'
     ) from exp
-  dcm_path = dicom_path.FromString(dcm_path)
+  try:
+    dcm_path = dicom_path.FromString(dcm_path)
+  except ValueError as exp:
+    raise data_accessor_errors.InvalidRequestFieldError(
+        f'Invalid DICOMweb uri "{dcm_path}".'
+    ) from exp
+  if dcm_path.type != dicom_path.Type.INSTANCE:
+    raise data_accessor_errors.InvalidRequestFieldError(
+        f'Unsupported DICOM source "{dcm_path}". Required to define a DICOM SOP'
+        ' Instance.'
+    )
   try:
     return DicomWSIImage(
         credential_factory=credential_factory,
@@ -124,6 +153,7 @@ def json_to_dicom_wsi_image(
   except _InstanceUIDMetadataError as exp:
     error_msg = _generate_instance_metadata_error_string(
         instance,
+        _InstanceJsonKeys.DICOM_SOURCE,
         _InstanceJsonKeys.DICOM_WEB_URI,
         _InstanceJsonKeys.BEARER_TOKEN,
         _InstanceJsonKeys.EXTENSIONS,
@@ -134,6 +164,7 @@ def json_to_dicom_wsi_image(
   except json_validation_utils.ValidationError as exp:
     error_msg = _generate_instance_metadata_error_string(
         instance,
+        _InstanceJsonKeys.DICOM_SOURCE,
         _InstanceJsonKeys.DICOM_WEB_URI,
         _InstanceJsonKeys.BEARER_TOKEN,
         _InstanceJsonKeys.EXTENSIONS,

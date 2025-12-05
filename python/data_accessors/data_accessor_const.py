@@ -20,8 +20,10 @@ class InstanceJsonKeys:
   IMAGE_FILE_URI = 'image_file_uri'
   IMAGE_URL = 'image_url'
   INPUT_BYTES = 'input_bytes'
-  GCS_URI = 'gcs_uri'  # generic gcs
-  DICOM_WEB_URI = 'dicomweb_uri'  # generic dicom
+  GCS_SOURCE = 'gcs_source'  # generic gcs
+  DICOM_SOURCE = 'dicom_source'  # generic dicom
+  GCS_URI = 'gcs_uri'  # legacy single GCS_SOURCE URI
+  DICOM_WEB_URI = 'dicomweb_uri'  # legacy single DICOM_SOURCE URI
   TEXT = 'text'  # generic text
   BEARER_TOKEN = 'access_credential'  # all imputs
   EXTENSIONS = 'extensions'  # generic dicom
