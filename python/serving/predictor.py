@@ -13,7 +13,9 @@
 # limitations under the License.
 
 """Generates embeddings for text and imaging data."""
+
 import abc
+import contextlib
 import dataclasses
 import time
 import typing
@@ -37,6 +39,7 @@ from data_accessors.inline_bytes import data_accessor as inline_bytes_data_acces
 from data_accessors.inline_bytes import data_accessor_definition as inline_bytes_data_accessor_definition
 from data_accessors.inline_text import data_accessor as inline_text_data_accessor
 from data_accessors.inline_text import data_accessor_definition as inline_text_data_accessor_definition
+from data_accessors.local_file_handlers import abstract_handler
 from data_accessors.local_file_handlers import generic_dicom_handler
 from data_accessors.local_file_handlers import openslide_handler
 from data_accessors.local_file_handlers import traditional_image_handler
@@ -101,16 +104,31 @@ def _get_empty_image_embedding_input() -> np.ndarray:
   return _empty_image_embedding_input
 
 
-_LOCAL_FILE_HANDLERS = [
-    generic_dicom_handler.GenericDicomHandler(),
-    traditional_image_handler.TraditionalImageHandler(),
-    openslide_handler.OpenSlideHandler(),
-    wsi_dicom_handler.WsiDicomHandler(),
-]
+_local_file_handlers: Optional[Sequence[abstract_handler.AbstractHandler]] = (
+    None
+)
 _GCS_DOWNLOAD_THREAD_COUNT = int(2)
 
 
 _siglip_image_processor: Optional[siglip.SiglipImageProcessor] = None
+
+
+def _get_local_file_handlers() -> Sequence[abstract_handler.AbstractHandler]:
+  """Returns local file handlers."""
+  global _local_file_handlers
+  if _local_file_handlers is None:
+    _local_file_handlers = [
+        generic_dicom_handler.GenericDicomHandler(),
+        traditional_image_handler.TraditionalImageHandler(),
+        openslide_handler.OpenSlideHandler(
+            openslide_handler.EndpointInputDimensions(
+                width_px=flags.MODEL_INPUT_WIDTH_FLAG.value,
+                height_px=flags.MODEL_INPUT_HEIGHT_FLAG.value,
+            )
+        ),
+        wsi_dicom_handler.WsiDicomHandler(),
+    ]
+  return _local_file_handlers
 
 
 def _get_siglip_image_processor() -> siglip.SiglipImageProcessor:
@@ -224,7 +242,7 @@ def _parse_image_instance(
         )
     )
     return inline_bytes_data_accessor.InlineBytesData(
-        parsed_instance, _LOCAL_FILE_HANDLERS
+        parsed_instance, _get_local_file_handlers()
     )
   auth = authentication_utils.create_auth_from_instance(
       instance.get(predictor_const.BEARER_TOKEN, '')
@@ -240,7 +258,8 @@ def _parse_image_instance(
     )
     return http_image_data_accessor.HttpImageData(
         parsed_instance,
-        _LOCAL_FILE_HANDLERS,
+        _get_local_file_handlers(),
+        max_parallel_download_workers=config.max_parallel_download_workers,
     )
   # support GCS and DICOM.
   if predictor_const.GCS_URI in instance:
@@ -255,8 +274,9 @@ def _parse_image_instance(
     )
     return gcs_generic_data_accessor.GcsGenericData(
         parsed_instance,
-        _LOCAL_FILE_HANDLERS,
+        _get_local_file_handlers(),
         _GCS_DOWNLOAD_THREAD_COUNT,
+        max_parallel_download_workers=config.max_parallel_download_workers,
     )
   if predictor_const.DICOM_WEB_URI in instance:
     # decode dicom path
@@ -290,7 +310,10 @@ def _parse_image_instance(
             result.dicom_instances_metadata,
         )
     )
-    return dicom_generic_data_accessor.DicomGenericData(parsed_instance)
+    return dicom_generic_data_accessor.DicomGenericData(
+        parsed_instance,
+        max_parallel_download_workers=config.max_parallel_download_workers,
+    )
   raise data_accessor_errors.InvalidRequestFieldError(
       'Unidentified image instance.'
   )
@@ -557,42 +580,44 @@ class ModelPredictor(
     # create a lists of text input and image input sources
     # embedding_count is the index of the first embedding for the data source.
     # in the response.
-    for data in data_list:
-      if isinstance(data, inline_text_data_accessor.InlineText):
-        text_input.append(_InputIterInput(embedding_count, data))
-      else:
-        image_input.append(_InputIterInput(embedding_count, data))
-      embedding_count += len(data)
-    text_input = _InputTextIter(text_input)
-    image_input = _InputImageIter(image_input)
-    buffered_results = {}
-    returned_embedding_count = 0
-    # while embedding values to return
-    while returned_embedding_count < embedding_count:
-      # get next chunk of image and text inputs.
-      img_list = image_input.get_next(images_per_batch)
-      token_list = text_input.get_next(text_per_batch)
-      # call model
-      model_output = _call_model(model, img_list, token_list)
-      self._model_prediction_count += 1
-      # immediatly yield ml results in the order they were requested.
-      # buffer results that were processed out of order.
+    with contextlib.ExitStack() as stack:
+      for data in data_list:
+        data.load_data(stack)
+        if isinstance(data, inline_text_data_accessor.InlineText):
+          text_input.append(_InputIterInput(embedding_count, data))
+        else:
+          image_input.append(_InputIterInput(embedding_count, data))
+        embedding_count += len(data)
+      text_input = _InputTextIter(text_input)
+      image_input = _InputImageIter(image_input)
+      buffered_results = {}
+      returned_embedding_count = 0
+      # while embedding values to return
+      while returned_embedding_count < embedding_count:
+        # get next chunk of image and text inputs.
+        img_list = image_input.get_next(images_per_batch)
+        token_list = text_input.get_next(text_per_batch)
+        # call model
+        model_output = _call_model(model, img_list, token_list)
+        self._model_prediction_count += 1
+        # immediatly yield ml results in the order they were requested.
+        # buffer results that were processed out of order.
 
-      # set model temperature and bias if not set.
-      # will be same for all predictions.
-      if self.model_temperature is None:
-        # pytype: disable=attribute-error
-        self.model_temperature = model_output[_SCALE_KEY].item(0)
-        self.model_bias = model_output[_BIAS_KEY].item(0)
-        # pytype: enable=attribute-error
-      for embedding in _unpack_model_output(
-          model_output, buffered_results, returned_embedding_count
-      ):
-        yield embedding
-        returned_embedding_count += 1
-    cloud_logging_client.info(
-        f'Called embedding model; {time.time() - start_time} (sec).'
-    )
+        # set model temperature and bias if not set.
+        # will be same for all predictions.
+        if self.model_temperature is None:
+          # pytype: disable=attribute-error
+          self.model_temperature = model_output[_SCALE_KEY].item(0)
+          self.model_bias = model_output[_BIAS_KEY].item(0)
+          # pytype: enable=attribute-error
+        for embedding in _unpack_model_output(
+            model_output, buffered_results, returned_embedding_count
+        ):
+          yield embedding
+          returned_embedding_count += 1
+      cloud_logging_client.info(
+          f'Called embedding model; {time.time() - start_time} (sec).'
+      )
 
 
 def _validate_encoder_request(
@@ -657,6 +682,9 @@ class MedSiglipPredictor:
             redis_port=flags.ICC_PROFILE_CACHE_REDIS_PORT_FLAG.value,
             store_icc_profile_bytes_in_redis=flags.STORE_ICC_PROFILE_BYTES_IN_REDIS_FLAG.value,
             testing=flags.IS_DEBUGGING_FLAG.value,
+        ),
+        max_parallel_download_workers=max(
+            1, flags.MAX_PARALLEL_DOWNLOAD_WORKERS_FLAG.value
         ),
     )
     try:

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 """Tests for MedSigLIP predictor."""
+
 import base64
 import io
 import os
@@ -1080,6 +1081,12 @@ class DicomDigitalPathologyDataTest(parameterized.TestCase):
   def test_zero_pad_image_to_square(self, img, expected):
     np.testing.assert_array_equal(
         predictor._zero_pad_image_to_square(img), expected
+    )
+
+  def test_get_local_file_handler_initalizes_once(self):
+    self.assertIs(
+        predictor._get_local_file_handlers(),
+        predictor._get_local_file_handlers(),
     )
 
 

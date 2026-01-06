@@ -25,6 +25,12 @@ from serving.logging_lib.flags import flag_utils
 
 # Endpoint configuration flags.
 
+MAX_PARALLEL_DOWNLOAD_WORKERS_FLAG = flags.DEFINE_integer(
+    'max_parallel_download_workers',
+    int(os.environ.get('MAX_PARALLEL_DOWNLOAD_WORKERS', 2)),
+    'Max number of parallel workers to use when downloading instance data.',
+)
+
 BATCH_PREDICTION_FLAG = flags.DEFINE_bool(
     'batch_prediction',
     flag_utils.env_value_to_bool('BATCH_PREDICTION', True),
