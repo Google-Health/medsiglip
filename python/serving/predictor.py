@@ -282,7 +282,10 @@ def _parse_image_instance(
     # decode dicom path
     # determine dicom source type may query dicom store for series
     # instance metadata.
-    result = dicom_source_utils.get_dicom_source_type(auth, instance)
+    no_max_slices_limit_in_radiology_volumes = -1
+    result = dicom_source_utils.get_dicom_source_type_and_instance_metadata(
+        auth, instance, no_max_slices_limit_in_radiology_volumes
+    )
     # if slide microscope image
     if (
         result.dicom_source_type
