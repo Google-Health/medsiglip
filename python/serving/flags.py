@@ -25,6 +25,13 @@ from serving.logging_lib.flags import flag_utils
 
 # Endpoint configuration flags.
 
+WORKER_DOWNLOAD_PARALLELISM = flags.DEFINE_enum(
+    'worker_download_parallelism',
+    'PROCESS',
+    ['THREAD', 'PROCESS'],
+    'Worker type to use when downloading instance data.',
+)
+
 MAX_PARALLEL_DOWNLOAD_WORKERS_FLAG = flags.DEFINE_integer(
     'max_parallel_download_workers',
     int(os.environ.get('MAX_PARALLEL_DOWNLOAD_WORKERS', 2)),
@@ -106,9 +113,7 @@ ICC_PROFILE_CACHE_REDIS_PORT_FLAG = flags.DEFINE_integer(
 # If true and Redis host is defined stores ICC Profile bytes in redis.
 STORE_ICC_PROFILE_BYTES_IN_REDIS_FLAG = flags.DEFINE_bool(
     'store_icc_profile_bytes_in_redis',
-    flag_utils.env_value_to_bool(
-        'STORE_ICC_PROFILE_BYTES_IN_REDIS', False
-    ),
+    flag_utils.env_value_to_bool('STORE_ICC_PROFILE_BYTES_IN_REDIS', False),
     'bool cache icc profile bytes in redis',
 )
 

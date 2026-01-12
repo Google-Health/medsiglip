@@ -219,9 +219,7 @@ def _identify_dicom_series_instances_for_single_ct_or_mri_volume(
 ) -> Sequence[dicom_web_interface.DicomObject]:
   """Identifies DICOM series instances for a single CT or MRI volume."""
   dicom_series_metadata = _filter_image_type(dicom_series_metadata)
-  dicom_series_metadata = _filter_acquisition_number(
-      dicom_series_metadata,
-  )
+  dicom_series_metadata = _filter_acquisition_number(dicom_series_metadata)
   dicom_series_metadata, metadata_no_slice_position = (
       _split_instances_by_dicom_tag(
           dicom_series_metadata, tags.IMAGE_POSITION_PATIENT

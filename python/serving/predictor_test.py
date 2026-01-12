@@ -28,6 +28,8 @@ import PIL.Image
 import pydicom
 import requests_mock
 
+from data_accessors import abstract_data_accessor
+from data_accessors import data_accessor_errors
 from serving.serving_framework import model_runner
 from serving import predictor
 from ez_wsi_dicomweb.test_utils.dicom_store_mock import dicom_store_mock
@@ -132,6 +134,12 @@ def _read_test_jpeg() -> bytes:
 
 
 class DicomDigitalPathologyDataTest(parameterized.TestCase):
+
+  def setUp(self):
+    super().setUp()
+    self.enter_context(
+        flagsaver.flagsaver(worker_download_parallelism='THREAD')
+    )
 
   @parameterized.named_parameters(
       dict(
@@ -1088,6 +1096,27 @@ class DicomDigitalPathologyDataTest(parameterized.TestCase):
         predictor._get_local_file_handlers(),
         predictor._get_local_file_handlers(),
     )
+
+  @parameterized.named_parameters([
+      dict(
+          testcase_name='thread',
+          method='THREAD',
+          expected=abstract_data_accessor.AccessorWorkerParallelismMethod.THREAD,
+      ),
+      dict(
+          testcase_name='process',
+          method='PROCESS',
+          expected=abstract_data_accessor.AccessorWorkerParallelismMethod.PROCESS,
+      ),
+  ])
+  def test_get_worker_parallelism_method(self, method, expected):
+    with flagsaver.flagsaver(worker_download_parallelism=method):
+      self.assertEqual(predictor._get_worker_parallelism_method(), expected)
+
+  def test_get_worker_parallelism_method_unsupported_type_raises_error(self):
+    with flagsaver.flagsaver(worker_download_parallelism='FOO'):
+      with self.assertRaises(data_accessor_errors.InvalidRequestFieldError):
+        predictor._get_worker_parallelism_method()
 
 
 if __name__ == '__main__':

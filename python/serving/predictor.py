@@ -221,6 +221,21 @@ def _validate_instance_list(json_metadata: Mapping[str, Any]) -> Sequence[Any]:
   )
 
 
+def _get_worker_parallelism_method() -> (
+    abstract_data_accessor.AccessorWorkerParallelismMethod
+):
+  """Returns worker type."""
+  match flags.WORKER_DOWNLOAD_PARALLELISM.value:
+    case 'THREAD':
+      return abstract_data_accessor.AccessorWorkerParallelismMethod.THREAD
+    case 'PROCESS':
+      return abstract_data_accessor.AccessorWorkerParallelismMethod.PROCESS
+    case _:
+      raise data_accessor_errors.InvalidRequestFieldError(
+          'Unsupported worker type.'
+      )
+
+
 def _parse_image_instance(
     config: dicom_wsi_configuration.ConfigurationSettings,
     instance: Mapping[str, Any],
@@ -259,7 +274,10 @@ def _parse_image_instance(
     return http_image_data_accessor.HttpImageData(
         parsed_instance,
         _get_local_file_handlers(),
-        max_parallel_download_workers=config.max_parallel_download_workers,
+        config=abstract_data_accessor.DataAccessorConfig(
+            max_parallel_download_workers=config.max_parallel_download_workers,
+            worker_parallelism_method=_get_worker_parallelism_method(),
+        ),
     )
   # support GCS and DICOM.
   if predictor_const.GCS_URI in instance:
@@ -276,7 +294,10 @@ def _parse_image_instance(
         parsed_instance,
         _get_local_file_handlers(),
         _GCS_DOWNLOAD_THREAD_COUNT,
-        max_parallel_download_workers=config.max_parallel_download_workers,
+        config=abstract_data_accessor.DataAccessorConfig(
+            max_parallel_download_workers=config.max_parallel_download_workers,
+            worker_parallelism_method=_get_worker_parallelism_method(),
+        ),
     )
   if predictor_const.DICOM_WEB_URI in instance:
     # decode dicom path
@@ -314,7 +335,10 @@ def _parse_image_instance(
     )
     return dicom_generic_data_accessor.DicomGenericData(
         parsed_instance,
-        max_parallel_download_workers=config.max_parallel_download_workers,
+        config=abstract_data_accessor.DataAccessorConfig(
+            max_parallel_download_workers=config.max_parallel_download_workers,
+            worker_parallelism_method=_get_worker_parallelism_method(),
+        ),
     )
   raise data_accessor_errors.InvalidRequestFieldError(
       'Unidentified image instance.'
