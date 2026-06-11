@@ -15,7 +15,7 @@
 # This is used to build a Docker image that includes the necessary dependencies
 # for running MedSigLIP as a microservice.
 
-FROM nvcr.io/nvidia/tritonserver:25.03-py3
+FROM nvcr.io/nvidia/tritonserver:26.05-py3
 
 WORKDIR /
 COPY ./python/data_accessors /data_accessors
@@ -25,15 +25,23 @@ COPY ./python/pre_processor_configs /pre_processor_configs
 COPY ./LICENSE /LICENSE
 RUN chmod a+x /serving/entrypoint.sh
 
-# Install python3.12 and git
-RUN apt-get update && \
+# Patch OS-level vulnerabilities while preserving CUDA/NVIDIA library
+# compatibility. These packages are tightly coupled to the model server;
+# upgrading them breaks shared library linkage.
+RUN dpkg -l | awk '/^ii/ && ($2 ~ /cuda|nccl|cublas|cusparse|cudnn|cutensor|cufft|curand|cusolver|nvjpeg|libnv|tensorrt/) {print $2}' | xargs apt-mark hold && \
+    apt-get update && \
     apt-get -y upgrade && \
     apt-get install -y software-properties-common && \
     add-apt-repository ppa:deadsnakes/ppa && \
-    apt-get install -y git python3.12 python3.12-venv
+    apt-get install -y git python3.12 python3.12-venv && \
+    rm -rf /var/lib/apt/lists/*
 
-# Install model dependencies for the triton backend.
-RUN python3 -m pip install --require-hashes -r /serving/model_requirements.txt
+# Install model dependencies for the triton backend. The 26.05 base image
+# ships numpy 1.26.4 with broken dist-info metadata that persists after
+# pip installs our pinned version, causing transformers to read numpy
+# version as None and crash the model server.
+RUN python3 -m pip install --require-hashes -r /serving/model_requirements.txt && \
+    rm -rf /usr/local/lib/python3.12/dist-packages/numpy-1.26.4.dist-info
 
 # Get pypi requirements
 RUN python3.12 -m venv /server-env && \
