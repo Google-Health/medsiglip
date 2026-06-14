@@ -15,25 +15,58 @@
 # This is used to build a Docker image that includes the necessary dependencies
 # for running MedSigLIP as a microservice.
 
+FROM python:3.12-slim AS prep
+
+# Get pip requirements
+COPY ./python/serving/requirements.txt requirements.txt
+COPY ./python/serving/serving_framework/pip-install.txt pip-install.txt
+RUN python3.12 -m venv --copies /payload/server-env && \
+    /payload/server-env/bin/python3.12 -m pip install --require-hashes \
+        -r pip-install.txt && \
+    /payload/server-env/bin/python3.12 -m pip install --require-hashes \
+        -r requirements.txt
+
+# Set up code directories
+COPY ./python/serving /payload/serving
+COPY ./python/data_accessors /payload/data_accessors
+COPY ./python/data_processing /payload/data_processing
+COPY ./python/pre_processor_configs /payload/pre_processor_configs
+COPY ./LICENSE /payload/LICENSE
+RUN chmod a+x /payload/serving/entrypoint.sh
+
+# Install git and clone source code for mirroring
+RUN apt-get update && \
+    apt-get install --no-install-recommends -y git && \
+    rm -rf /var/lib/apt/lists/*
+RUN git clone https://github.com/certifi/python-certifi.git /source-mirror/python-certifi && \
+    git clone https://github.com/tqdm/tqdm.git /source-mirror/tqdm && \
+    git clone https://git.launchpad.net/launchpadlib /source-mirror/launchpadlib && \
+    git clone https://git.launchpad.net/lazr.restfulclient /source-mirror/lazr.restfulclient && \
+    git clone https://git.launchpad.net/lazr.uri /source-mirror/lazr.uri && \
+    git clone https://git.launchpad.net/wadllib /source-mirror/wadllib && \
+    git clone https://github.com/openslide/openslide-bin.git /source-mirror/openslide-bin && \
+    git clone https://github.com/openslide/openslide-python.git /source-mirror/openslide-python && \
+    git clone https://gitlab.gnome.org/GNOME/pygobject.git /source-mirror/pygobject && \
+    git clone https://git.launchpad.net/python-apt /source-mirror/python-apt
+
+# ----------------------------------------------------------------------------
+
+FROM google/cloud-sdk:stable AS gcloud_builder
+
+# ----------------------------------------------------------------------------
+
 FROM nvcr.io/nvidia/tritonserver:26.05-py3
 
 WORKDIR /
-COPY ./python/data_accessors /data_accessors
-COPY ./python/data_processing /data_processing
-COPY ./python/serving /serving
-COPY ./python/pre_processor_configs /pre_processor_configs
-COPY ./LICENSE /LICENSE
-RUN chmod a+x /serving/entrypoint.sh
 
 # Patch OS-level vulnerabilities while preserving CUDA/NVIDIA library
 # compatibility. These packages are tightly coupled to the model server;
-# upgrading them breaks shared library linkage.
+# upgrading them breaks shared library linkage. This must run BEFORE
+# pip-installing model requirements, as apt upgrade can overwrite pip
+# package metadata (e.g. numpy version becomes None).
 RUN dpkg -l | awk '/^ii/ && ($2 ~ /cuda|nccl|cublas|cusparse|cudnn|cutensor|cufft|curand|cusolver|nvjpeg|libnv|tensorrt/) {print $2}' | xargs apt-mark hold && \
     apt-get update && \
     apt-get -y upgrade && \
-    apt-get install -y software-properties-common && \
-    add-apt-repository ppa:deadsnakes/ppa && \
-    apt-get install -y git python3.12 python3.12-venv && \
     rm -rf /var/lib/apt/lists/* && \
     # Remove NVIDIA Nsight Systems CLI — a 585MB profiling tool not used at
     # runtime for model serving. Its nic_sampler binary is compiled with
@@ -44,44 +77,19 @@ RUN dpkg -l | awk '/^ii/ && ($2 ~ /cuda|nccl|cublas|cusparse|cudnn|cutensor|cuff
 # ships numpy 1.26.4 with broken dist-info metadata that persists after
 # pip installs our pinned version, causing transformers to read numpy
 # version as None and crash the model server.
-RUN python3 -m pip install --require-hashes -r /serving/model_requirements.txt && \
-    rm -rf /usr/local/lib/python3.12/dist-packages/numpy-1.26.4.dist-info
+COPY ./python/serving/model_requirements.txt model_requirements.txt
+RUN python3 -m pip install --require-hashes -r /model_requirements.txt && \
+    rm -rf /usr/local/lib/python3.12/dist-packages/numpy-1.26.4.dist-info && \
+    python3 -m pip uninstall -y virtualenv && \
+    apt-get remove -y python3-pip python3-wheel && \
+    rm -rf /usr/share/python-wheels /var/lib/apt/lists/*
+# Copy in minimal gcloud install
+COPY --from=gcloud_builder /usr/lib/google-cloud-sdk /usr/lib/google-cloud-sdk
+ENV PATH="/usr/lib/google-cloud-sdk/bin:$PATH"
 
-# Get pypi requirements
-RUN python3.12 -m venv /server-env && \
-    /server-env/bin/python3.12 -m pip install --require-hashes \
-        -r /serving/serving_framework/pip-install.txt && \
-    /server-env/bin/python3.12 -m pip install --require-hashes \
-        -r /serving/requirements.txt
-
-# Install gcloud CLI
-RUN apt-get install -y apt-transport-https curl gnupg
-RUN echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
-    | tee -a /etc/apt/sources.list.d/google-cloud-sdk.list && \
-    curl https://packages.cloud.google.com/apt/doc/apt-key.gpg \
-    | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg && \
-    apt-get update -y && apt-get install google-cloud-cli -y
-
-# begin code mirror collection
-WORKDIR /code-mirror
-
-# Clone python-certifi to meet MPL 2.0 License terms for source code mirroring
-RUN git clone https://github.com/certifi/python-certifi.git
-
-# Clone tdqm to meet MPL 2.0 License terms for source code mirroring
-RUN git clone https://github.com/tqdm/tqdm.git
-
-# Clone GPL and LGPL source code for mirroring.
-RUN git clone https://git.launchpad.net/launchpadlib
-RUN git clone https://git.launchpad.net/lazr.restfulclient
-RUN git clone https://git.launchpad.net/lazr.uri
-RUN git clone https://git.launchpad.net/wadllib
-RUN git clone https://github.com/openslide/openslide-bin.git
-RUN git clone https://github.com/openslide/openslide-python.git
-RUN git clone https://gitlab.gnome.org/GNOME/pygobject.git
-RUN git clone https://git.launchpad.net/python-apt
-
-WORKDIR /
-# end code mirror collection
+# Copy the code and python environment from the prep image
+COPY --from=prep /payload /
+# Copy mirrored source code from the prep image
+COPY --from=prep /source-mirror /source-mirror/
 
 ENTRYPOINT ["/serving/entrypoint.sh"]
