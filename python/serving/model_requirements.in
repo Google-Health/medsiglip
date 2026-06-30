@@ -1,3 +1,7 @@
 h11
 torch
 transformers>=4.53.1
+# starlette 1.3.1: fixes CVE-2026-54283 (starlette 0.49.3 in base image)
+starlette>=1.3.1
+# fastapi: base image ships 0.121.2 which requires starlette<0.50.0
+fastapi>=0.138.1
