@@ -202,8 +202,8 @@ def _call_model(
   )
   model_output = dict(model_output)
   # Add returned embedding request indexs to output.
-  model_output[_IMAGE_EMBEDDING_INDEX] = [img.index for img in img_list]
-  model_output[_TEXT_EMBEDDING_INDEX] = [token.index for token in token_list]
+  model_output[_IMAGE_EMBEDDING_INDEX] = [img.index for img in img_list]  # pyrefly: ignore[unsupported-operation]
+  model_output[_TEXT_EMBEDDING_INDEX] = [token.index for token in token_list]  # pyrefly: ignore[unsupported-operation]
   return model_output
 
 
@@ -256,7 +256,7 @@ def _parse_image_instance(
             False,  # Require patch dim match default dim.
         )
     )
-    return inline_bytes_data_accessor.InlineBytesData(
+    return inline_bytes_data_accessor.InlineBytesData(  # pyrefly: ignore[bad-return]
         parsed_instance, _get_local_file_handlers()
     )
   auth = authentication_utils.create_auth_from_instance(
@@ -271,7 +271,7 @@ def _parse_image_instance(
         config.endpoint_input_height,
         require_patch_dim_match_default_dim=False,
     )
-    return http_image_data_accessor.HttpImageData(
+    return http_image_data_accessor.HttpImageData(  # pyrefly: ignore[bad-return]
         parsed_instance,
         _get_local_file_handlers(),
         config=abstract_data_accessor.DataAccessorConfig(
@@ -290,7 +290,7 @@ def _parse_image_instance(
             False,  # Require patch dim match default dim.
         )
     )
-    return gcs_generic_data_accessor.GcsGenericData(
+    return gcs_generic_data_accessor.GcsGenericData(  # pyrefly: ignore[bad-return]
         parsed_instance,
         _get_local_file_handlers(),
         _GCS_DOWNLOAD_THREAD_COUNT,
@@ -320,7 +320,7 @@ def _parse_image_instance(
               result.dicom_instances_metadata,
           )
       )
-      return dicom_wsi_data_accessor.DicomDigitalPathologyData(
+      return dicom_wsi_data_accessor.DicomDigitalPathologyData(  # pyrefly: ignore[bad-return]
           parsed_instance, config
       )
     parsed_instance = (
@@ -333,7 +333,7 @@ def _parse_image_instance(
             result.dicom_instances_metadata,
         )
     )
-    return dicom_generic_data_accessor.DicomGenericData(
+    return dicom_generic_data_accessor.DicomGenericData(  # pyrefly: ignore[bad-return]
         parsed_instance,
         config=abstract_data_accessor.DataAccessorConfig(
             max_parallel_download_workers=config.max_parallel_download_workers,
@@ -717,7 +717,7 @@ class MedSiglipPredictor:
       request = PredictionInputParser().json_to_embedding_request(
           config, prediction_input
       )
-      _validate_encoder_request(request)
+      _validate_encoder_request(request)  # pyrefly: ignore[bad-argument-type]
     except data_accessor_errors.DataAccessorError as exp:
       return dict(embedding_response.prediction_error_response(exp))
 

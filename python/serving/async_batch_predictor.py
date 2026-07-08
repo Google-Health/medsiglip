@@ -61,7 +61,7 @@ def _get_inst_data_map_func(
 ]:
   """Returns retrieved data or exception."""
   try:
-    return get_inst_data(requests)
+    return get_inst_data(requests)  # pyrefly: ignore[bad-argument-type]
   except data_accessor_errors.DataAccessorError as exp:
     return exp
 
@@ -214,13 +214,13 @@ class AsyncBatchModelPredictor(
     with contextlib.ExitStack() as stack:
       ds = list(
           self._get_instance_data_async(
-              functools.partial(self._get_and_load_instance_data, stack),
+              functools.partial(self._get_and_load_instance_data, stack),  # pyrefly: ignore[bad-argument-type]
               requests,
           )
       )
       all_embeddings = self._run_model_predictor(
           model,
-          [
+          [  # pyrefly: ignore[bad-argument-type]
               img
               for img in ds
               if not isinstance(img, data_accessor_errors.DataAccessorError)
@@ -233,7 +233,7 @@ class AsyncBatchModelPredictor(
         yield (
             DataAccessorEmbeddings[
                 _InstanceInput, _GetInstanceDataAsyncReturnType
-            ](img, [next(all_embeddings) for _ in range(len(request))])
+            ](img, [next(all_embeddings) for _ in range(len(request))])  # pyrefly: ignore[bad-argument-type]
         )
 
   def parallel_predict_embeddings(
@@ -247,7 +247,7 @@ class AsyncBatchModelPredictor(
       ]
   ]:
     """Get imaging and execute model in parallel."""
-    return self._get_instance_data_async(
-        functools.partial(self._get_single_instance_prediction, model),
-        requests,
+    return self._get_instance_data_async(  # pyrefly: ignore[bad-return]
+        functools.partial(self._get_single_instance_prediction, model),  # pyrefly: ignore[bad-argument-type]
+        requests,  # pyrefly: ignore[bad-argument-type]
     )

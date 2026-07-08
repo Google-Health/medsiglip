@@ -72,7 +72,7 @@ class EmbeddingResponseTest(parameterized.TestCase):
           mock.create_autospec(
               async_batch_predictor.AsyncBatchModelPredictor, instance=True
           ),
-          instance,
+          instance,  # pyrefly: ignore[bad-argument-type]
       )
 
 
