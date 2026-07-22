@@ -53,6 +53,9 @@ RUN git clone https://github.com/certifi/python-certifi.git /source-mirror/pytho
 
 FROM google/cloud-sdk:stable AS gcloud_builder
 
+# Remove vulnerable gcloud-crc32c binary
+RUN rm -f /usr/lib/google-cloud-sdk/bin/gcloud-crc32c
+
 # ----------------------------------------------------------------------------
 
 FROM nvcr.io/nvidia/tritonserver:26.05-py3
@@ -83,6 +86,7 @@ RUN python3 -m pip install --require-hashes -r /model_requirements.txt && \
     python3 -m pip uninstall -y virtualenv && \
     apt-get remove -y python3-pip python3-wheel && \
     rm -rf /usr/share/python-wheels /var/lib/apt/lists/*
+
 # Copy in minimal gcloud install
 COPY --from=gcloud_builder /usr/lib/google-cloud-sdk /usr/lib/google-cloud-sdk
 ENV PATH="/usr/lib/google-cloud-sdk/bin:$PATH"
