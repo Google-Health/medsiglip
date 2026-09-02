@@ -53,10 +53,11 @@ RUN git clone https://github.com/certifi/python-certifi.git /source-mirror/pytho
 
 FROM google/cloud-sdk:stable AS gcloud_builder
 
-# Remove vulnerable gcloud components (crc32c and bundled cryptography)
+# Remove vulnerable gcloud components (crc32c, bundled cryptography and setuptools)
 
 RUN rm -f /usr/lib/google-cloud-sdk/bin/gcloud-crc32c && \
-    rm -rf /usr/lib/google-cloud-sdk/platform/bundledpythonunix/lib/python*/site-packages/cryptography*
+    rm -rf /usr/lib/google-cloud-sdk/platform/bundledpythonunix/lib/python*/site-packages/cryptography* && \
+    rm -rf /usr/lib/google-cloud-sdk/platform/bundledpythonunix/lib/python*/site-packages/setuptools*
 
 # ----------------------------------------------------------------------------
 
@@ -85,9 +86,9 @@ RUN dpkg -l | awk '/^ii/ && ($2 ~ /cuda|nccl|cublas|cusparse|cudnn|cutensor|cuff
 COPY ./python/serving/model_requirements.txt model_requirements.txt
 RUN python3 -m pip install --require-hashes -r /model_requirements.txt && \
     rm -rf /usr/local/lib/python3.12/dist-packages/numpy-1.26.4.dist-info && \
-    python3 -m pip uninstall -y virtualenv && \
+    python3 -m pip uninstall -y virtualenv setuptools && \
     apt-get remove -y python3-pip python3-wheel && \
-    rm -rf /usr/share/python-wheels /var/lib/apt/lists/*
+    rm -rf /usr/share/python-wheels /var/lib/apt/lists/* 
 
 # Copy in minimal gcloud install
 COPY --from=gcloud_builder /usr/lib/google-cloud-sdk /usr/lib/google-cloud-sdk
