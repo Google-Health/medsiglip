@@ -75,9 +75,9 @@ RUN dpkg -l | awk '/^ii/ && ($2 ~ /cuda|nccl|cublas|cusparse|cudnn|cutensor|cuff
     apt-get -y upgrade && \
     rm -rf /var/lib/apt/lists/* && \
     # Remove NVIDIA Nsight Systems CLI — a 585MB profiling tool not used at
-    # runtime for model serving. Its nic_sampler binary is compiled with
-    # Go 1.26.1 and triggers Go stdlib/toolchain CVEs in vulnerability scans.
-    rm -rf /usr/local/cuda-13.2/NsightSystems-cli-2026.2.1
+    # runtime for model serving. Its bundled binaries (like nic_sampler) 
+    # frequently trigger Go stdlib/toolchain CVEs in vulnerability scans.
+    rm -rf /usr/local/cuda-*/NsightSystems-cli-*
 
 # Install model dependencies for the triton backend. The 26.05 base image
 # ships numpy 1.26.4 with broken dist-info metadata that persists after
