@@ -73,6 +73,7 @@ WORKDIR /
 RUN dpkg -l | awk '/^ii/ && ($2 ~ /cuda|nccl|cublas|cusparse|cudnn|cutensor|cufft|curand|cusolver|nvjpeg|libnv|tensorrt/) {print $2}' | xargs apt-mark hold && \
     apt-get update && \
     apt-get -y upgrade && \
+    (apt-get remove -y slurm-client slurmd slurmctld "libslurm*" || true) && \
     rm -rf /var/lib/apt/lists/* && \
     # Remove NVIDIA Nsight Systems CLI — a 585MB profiling tool not used at
     # runtime for model serving. Its bundled binaries (like nic_sampler) 
