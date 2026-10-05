@@ -632,10 +632,8 @@ class ModelPredictor(
         # set model temperature and bias if not set.
         # will be same for all predictions.
         if self.model_temperature is None:
-          # pytype: disable=attribute-error
-          self.model_temperature = model_output[_SCALE_KEY].item(0)
-          self.model_bias = model_output[_BIAS_KEY].item(0)
-          # pytype: enable=attribute-error
+          self.model_temperature = model_output[_SCALE_KEY].item(0)  # pyrefly: ignore[missing-attribute]
+          self.model_bias = model_output[_BIAS_KEY].item(0)  # pyrefly: ignore[missing-attribute]
         for embedding in _unpack_model_output(
             model_output, buffered_results, returned_embedding_count
         ):
