@@ -259,11 +259,11 @@ def _parse_image_instance(
     return inline_bytes_data_accessor.InlineBytesData(  # pyrefly: ignore[bad-return]
         parsed_instance, _get_local_file_handlers()
     )
-  auth = authentication_utils.create_auth_from_instance(
-      instance.get(predictor_const.BEARER_TOKEN, '')
-  )
   # support reading imaging from HTTP.
   if predictor_const.IMAGE_URL in instance:
+    auth = authentication_utils.create_auth_from_instance(
+        instance.get(predictor_const.BEARER_TOKEN, '')
+    )
     parsed_instance = http_image_data_accessor_definition.json_to_http_image(
         auth,
         instance,
@@ -279,6 +279,10 @@ def _parse_image_instance(
             worker_parallelism_method=_get_worker_parallelism_method(),
         ),
     )
+
+  auth = authentication_utils.create_auth_from_instance_with_adc(
+      instance.get(predictor_const.BEARER_TOKEN, '')
+  )
   # support GCS and DICOM.
   if predictor_const.GCS_URI in instance:
     parsed_instance = (

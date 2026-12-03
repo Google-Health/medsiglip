@@ -15,14 +15,19 @@
 """Tests for MedSigLIP predictor."""
 
 import base64
+from collections.abc import MutableMapping
 import io
 import os
 import typing
 from typing import Any, Mapping, Set, Union
+from unittest import mock
 
 from absl.testing import absltest
 from absl.testing import flagsaver
 from absl.testing import parameterized
+from ez_wsi_dicomweb import credential_factory
+import google.auth
+import google.auth.credentials
 import numpy as np
 import PIL.Image
 import pydicom
@@ -133,10 +138,33 @@ def _read_test_jpeg() -> bytes:
     return infile.read()
 
 
+_MOCK_ADC_TOKEN = 'MOCK_ADC_TOKEN'
+
+
+def _mock_apply_credentials(
+    headers: MutableMapping[Any, Any], token: str | None = None
+) -> None:
+  headers['authorization'] = f'Bearer {token or _MOCK_ADC_TOKEN}'
+
+
+def _create_mock_adc_credentials() -> (
+    tuple[google.auth.credentials.Credentials, str]
+):
+  credentials_mock = mock.create_autospec(
+      google.auth.credentials.Credentials, instance=True
+  )
+  type(credentials_mock).token = mock.PropertyMock(return_value=_MOCK_ADC_TOKEN)
+  type(credentials_mock).valid = mock.PropertyMock(return_value=True)
+  type(credentials_mock).expired = mock.PropertyMock(return_value=False)
+  credentials_mock.apply.side_effect = _mock_apply_credentials
+  return credentials_mock, 'fake_project'
+
+
 class DicomDigitalPathologyDataTest(parameterized.TestCase):
 
   def setUp(self):
     super().setUp()
+    credential_factory.clear_credential_cache()
     self.enter_context(
         flagsaver.flagsaver(worker_download_parallelism='THREAD')
     )
@@ -1052,6 +1080,166 @@ class DicomDigitalPathologyDataTest(parameterized.TestCase):
               }]
           },
       )
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='url_string_no_auth',
+          image_instance={'image_url': 'http://earth.com/image.jpeg'},
+          expected_auth_header=None,
+      ),
+      dict(
+          testcase_name='url_string_token_passthrough',
+          image_instance={
+              'image_url': 'http://earth.com/image.jpeg',
+              'access_credential': 'user_token',
+          },
+          expected_auth_header='Bearer user_token',
+      ),
+      dict(
+          testcase_name='url_dict_token_passthrough',
+          image_instance={
+              'image_url': {'url': 'http://earth.com/image.jpeg'},
+              'access_credential': 'user_token',
+          },
+          expected_auth_header='Bearer user_token',
+      ),
+  )
+  def test_http_image_prediction_credentials(
+      self, image_instance, expected_auth_header
+  ):
+    mock_prediction_input = {'instances': [{'image': image_instance}]}
+    mock_default = self.enter_context(
+        mock.patch.object(
+            google.auth,
+            'default',
+            autospec=True,
+            return_value=_create_mock_adc_credentials(),
+        )
+    )
+
+    with requests_mock.Mocker() as m:
+      m.get('http://earth.com/image.jpeg', content=_read_test_jpeg())
+      pred = predictor.MedSiglipPredictor()
+      result = pred.predict(mock_prediction_input, _mock_model_runner)
+
+    self.assertEqual(
+        _round_embeddings(result, 4),
+        {
+            'predictions': [{
+                'embedding': [0.2801, 0.2639, 0.2785],
+                'input_type': 'image',
+                'model_temperature': 1.0,
+                'model_bias': 0.0,
+            }]
+        },
+    )
+    self.assertIsNotNone(m.last_request)
+    self.assertEqual(
+        m.last_request.headers.get('authorization'), expected_auth_header
+    )
+    mock_default.assert_not_called()
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='url_string',
+          image_instance={
+              'image_url': 'http://earth.com/image.jpeg',
+              'access_credential': 'application_default',
+          },
+      ),
+      dict(
+          testcase_name='url_dict',
+          image_instance={
+              'image_url': {'url': 'http://earth.com/image.jpeg'},
+              'access_credential': 'application_default',
+          },
+      ),
+  )
+  def test_http_image_prediction_application_default_returns_error(
+      self, image_instance
+  ):
+    mock_prediction_input = {'instances': [{'image': image_instance}]}
+    mock_default = self.enter_context(
+        mock.patch.object(
+            google.auth,
+            'default',
+            autospec=True,
+            return_value=_create_mock_adc_credentials(),
+        )
+    )
+
+    with requests_mock.Mocker() as m:
+      m.get('http://earth.com/image.jpeg', content=_read_test_jpeg())
+      pred = predictor.MedSiglipPredictor()
+      result = pred.predict(mock_prediction_input, _mock_model_runner)
+
+    self.assertEqual(result, {'error': 'INVALID_REQUEST_FIELD_ERROR'})
+    self.assertEqual(pred.last_request_model_prediction_count, 0)
+    self.assertEmpty(m.request_history)
+    mock_default.assert_not_called()
+
+  def test_gcs_image_prediction_uses_adc(self):
+    temp_dir = self.create_tempdir()
+    with open(os.path.join(temp_dir.full_path, 'test.jpeg'), 'wb') as f:
+      f.write(_read_test_jpeg())
+    mock_prediction_input = {
+        'instances': [{
+            'image': {
+                'gcs_uri': 'gs://earth/test.jpeg',
+                'access_credential': 'application_default',
+            }
+        }]
+    }
+    mock_default = self.enter_context(
+        mock.patch.object(
+            google.auth,
+            'default',
+            autospec=True,
+            return_value=_create_mock_adc_credentials(),
+        )
+    )
+
+    with gcs_mock.GcsMock({'earth': temp_dir}):
+      pred = predictor.MedSiglipPredictor()
+      result = pred.predict(mock_prediction_input, _mock_model_runner)
+
+    self.assertEqual(
+        _round_embeddings(result, 4),
+        {
+            'predictions': [{
+                'embedding': [0.2801, 0.2639, 0.2785],
+                'input_type': 'image',
+                'model_temperature': 1.0,
+                'model_bias': 0.0,
+            }]
+        },
+    )
+    mock_default.assert_called_once()
+
+  def test_dicom_image_prediction_uses_adc(self):
+    dcm = _read_test_cxr_dcm()
+    instance_path = (
+        f'{_MOCK_STORE_PATH}/studies/{dcm.StudyInstanceUID}'
+        f'/series/{dcm.SeriesInstanceUID}/instances/{dcm.SOPInstanceUID}'
+    )
+    mock_prediction_input = {
+        'instances': [{
+            'image': {
+                'dicomweb_uri': instance_path,
+                'access_credential': 'application_default',
+            }
+        }]
+    }
+
+    with dicom_store_mock.MockDicomStores(
+        _MOCK_STORE_PATH,
+        read_auth_bearer_tokens=[f'Bearer {dicom_store_mock._MOCK_TOKEN}'],
+    ) as dicom_store:
+      dicom_store[_MOCK_STORE_PATH].add_instance(dcm)
+      pred = predictor.MedSiglipPredictor()
+      result = pred.predict(mock_prediction_input, _mock_model_runner)
+
+    self.assertIn('embedding', result['predictions'][0])
 
   @parameterized.named_parameters([
       dict(

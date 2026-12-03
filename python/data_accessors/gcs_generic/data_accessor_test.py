@@ -427,7 +427,7 @@ class DataAccessorTest(parameterized.TestCase):
   ):
     json_instance = {_InstanceJsonKeys.GCS_URI: 'gs://earth/image.dcm'}
     json_instance.update(access_credential)
-    auth = authentication_utils.create_auth_from_instance(
+    auth = authentication_utils.create_auth_from_instance_with_adc(
         json_instance.get('access_credential', '')
     )
     instance = data_accessor_definition.json_to_generic_gcs_image(
@@ -459,7 +459,7 @@ class DataAccessorTest(parameterized.TestCase):
   )
   def test_gcs_dicom_image_no_auth(self, anonymous_client_mock, *_):
     json_instance = {_InstanceJsonKeys.GCS_URI: 'gs://earth/image.dcm'}
-    auth = authentication_utils.create_auth_from_instance(
+    auth = authentication_utils.create_auth_from_instance_with_adc(
         json_instance.get('access_credential', '')
     )
     instance = data_accessor_definition.json_to_generic_gcs_image(

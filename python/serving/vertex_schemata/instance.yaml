@@ -91,8 +91,9 @@ properties:
         pattern: ^(application_default|[a-zA-Z0-9_\-.]+)$
         description: >
           Credentials for accessing the input data when it's not directly included in
-          'input_bytes' and is not publicly accessible. Use a standard bearer token or set
-          to 'application_default' for fallback the server credentials; read more at
+          'input_bytes' and is not publicly accessible. Use a standard bearer token, or for
+          'dicomweb_uri' and 'gcs_uri' (not 'image_url') set to 'application_default' to
+          fall back to the server credentials; read more at
           https://cloud.google.com/docs/authentication/application-default-credentials
   text:
     type: string
@@ -121,11 +122,15 @@ oneOf: # The request must match exactly one of the following patterns:
               input_bytes: false
           - required:
             - image_url
-            # Disallow dicomweb_uri, image_url, and input_bytes
+            # Disallow dicomweb_uri, gcs_uri, input_bytes, and application_default access_credential
             properties:
               dicomweb_uri: false
               gcs_uri: false
               input_bytes: false
+              access_credential:
+                not:
+                  enum:
+                    - application_default
           - required:
             - input_bytes
             # Disallow dicomweb_uri, gcs_uri, image_url, openslide_pyramid_level, and access_credential

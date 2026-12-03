@@ -14,6 +14,7 @@
 """Tests for http_generic data accessor."""
 
 import base64
+from collections.abc import MutableMapping
 import contextlib
 from typing import Any, Mapping, Sequence
 from unittest import mock
@@ -21,6 +22,7 @@ from unittest import mock
 from absl.testing import absltest
 from absl.testing import parameterized
 from ez_wsi_dicomweb import credential_factory as credential_factory_module
+import google.auth
 import google.auth.credentials
 import numpy as np
 import PIL.Image
@@ -33,10 +35,31 @@ from data_accessors.http_image import data_accessor
 from data_accessors.http_image import data_accessor_definition
 from data_accessors.local_file_handlers import generic_dicom_handler
 from data_accessors.local_file_handlers import traditional_image_handler
+from data_accessors.utils import authentication_utils
 from data_accessors.utils import test_utils
 
 
 _InstanceJsonKeys = data_accessor_const.InstanceJsonKeys
+_MOCK_ADC_TOKEN = 'MOCK_ADC_TOKEN'
+
+
+def _mock_apply_credentials(
+    headers: MutableMapping[Any, Any], token: str | None = None
+) -> None:
+  headers['authorization'] = f'Bearer {token or _MOCK_ADC_TOKEN}'
+
+
+def _create_mock_adc_credentials() -> (
+    tuple[google.auth.credentials.Credentials, str]
+):
+  credentials_mock = mock.create_autospec(
+      google.auth.credentials.Credentials, instance=True
+  )
+  type(credentials_mock).token = mock.PropertyMock(return_value=_MOCK_ADC_TOKEN)
+  type(credentials_mock).valid = mock.PropertyMock(return_value=True)
+  type(credentials_mock).expired = mock.PropertyMock(return_value=False)
+  credentials_mock.apply.side_effect = _mock_apply_credentials
+  return credentials_mock, 'fake_project'
 
 
 def _test_load_from_http(
@@ -107,6 +130,10 @@ def _test_load_generic_dicom_from_http(
 
 
 class DataAccessorTest(parameterized.TestCase):
+
+  def setUp(self):
+    super().setUp()
+    credential_factory_module.clear_credential_cache()
 
   def test_inline_base64_encoded_jpeg_image(self):
     source_image_path = test_utils.testdata_path('image.jpeg')
@@ -208,6 +235,65 @@ class DataAccessorTest(parameterized.TestCase):
     with PIL.Image.open(source_image_path) as source_img:
       expected_img = np.asarray(source_img)
     np.testing.assert_array_equal(img[0], expected_img)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='token_passthrough',
+          access_credential={'access_credential': 'ABC'},
+          expected_auth_header='Bearer ABC',
+      ),
+      dict(
+          testcase_name='no_auth',
+          access_credential={},
+          expected_auth_header=None,
+      ),
+  )
+  def test_http_image_credentials_from_instance(
+      self, access_credential, expected_auth_header
+  ):
+    json_instance = {
+        _InstanceJsonKeys.IMAGE_URL: 'http://earth.com/image.jpeg',
+    }
+    json_instance.update(access_credential)
+    source_image_path = test_utils.testdata_path('image.jpeg')
+    with open(source_image_path, 'rb') as f:
+      image_bytes = f.read()
+    mock_default = self.enter_context(
+        mock.patch.object(
+            google.auth,
+            'default',
+            autospec=True,
+            return_value=_create_mock_adc_credentials(),
+        )
+    )
+
+    auth = authentication_utils.create_auth_from_instance(
+        json_instance.get('access_credential', '')
+    )
+    with requests_mock.Mocker() as m:
+      m.get('http://earth.com/image.jpeg', content=image_bytes)
+      instance = data_accessor_definition.json_to_http_image(
+          auth,
+          json_instance,
+          default_patch_width=256,
+          default_patch_height=256,
+          require_patch_dim_match_default_dim=False,
+      )
+      http_data_accessor = data_accessor.HttpImageData(
+          instance,
+          file_handlers=[
+              generic_dicom_handler.GenericDicomHandler(),
+              traditional_image_handler.TraditionalImageHandler(),
+          ],
+      )
+      img = list(http_data_accessor.data_iterator())
+
+    self.assertLen(img, 1)
+    self.assertIsNotNone(m.last_request)
+    self.assertEqual(
+        m.last_request.headers.get('authorization'), expected_auth_header
+    )
+    mock_default.assert_not_called()
 
   @parameterized.named_parameters(
       dict(
