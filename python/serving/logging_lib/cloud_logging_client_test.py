@@ -963,10 +963,77 @@ class CloudLoggingTest(parameterized.TestCase):
           autospec=True,
       ) as mock_debug:
         cloud_logging_client.logger().info('test')
-    self.assertEqual(mock_debug.call_count, 5)
+    self.assertEqual(mock_debug.call_count, 4)
+    logged_messages = [call.args[1] for call in mock_debug.call_args_list]
+    self.assertNotIn('Container environmental variables.', logged_messages)
     self.assertTrue(
         cloud_logging_client.CloudLoggingClient._startup_message_logged
     )
+
+  @parameterized.named_parameters([
+      dict(testcase_name='password', flag_name='redis_auth_password'),
+      dict(testcase_name='secret', flag_name='webhook_secret_value'),
+      dict(testcase_name='token', flag_name='oauth_bearer_token'),
+      dict(testcase_name='key', flag_name='signing_key_id'),
+      dict(testcase_name='credential', flag_name='service_credential'),
+      dict(testcase_name='auth', flag_name='redis_auth_username'),
+  ])
+  def test_get_flags_redacts_sensitive_flag_values(self, flag_name: str):
+    test_flags = flags.FlagValues()
+    flags.DEFINE_string(
+        flag_name, 'super_secret_flag_value', 'Sensitive flag.', test_flags
+    )
+    flags.DEFINE_string(
+        'ops_log_name', 'public_log_name', 'Public flag.', test_flags
+    )
+    test_flags(['prog'])
+    with mock.patch.object(flags, 'FLAGS', test_flags):
+      resolved_flags = cloud_logging_client._get_flags()
+
+    self.assertEqual(resolved_flags[flag_name], '***')
+    self.assertEqual(resolved_flags['ops_log_name'], 'public_log_name')
+
+  @flagsaver.flagsaver(debug_logging_use_absl_logging=False)
+  @mock.patch.dict(os.environ, {'SUPER_SECRET_CONTAINER_ENV': 'env_secret_123'})
+  def test_startup_msg_does_not_log_env_or_sensitive_flags(self):
+    test_flags = flags.FlagValues()
+    flags.DEFINE_string(
+        'redis_auth_password',
+        'redis_secret_pw_456',
+        'Sensitive password flag.',
+        test_flags,
+    )
+    flags.DEFINE_string(
+        'ops_log_name', 'public_log_name', 'Public flag.', test_flags
+    )
+    test_flags(['prog'])
+    with mock.patch.object(
+        cloud_logging,
+        'Client',
+        autospec=True,
+        return_value=self._mock_client_instance,
+    ):
+      instance = cloud_logging_client.CloudLoggingClient()
+      with mock.patch.object(flags, 'FLAGS', test_flags):
+        with mock.patch.object(
+            cloud_logging_client.CloudLoggingClient,
+            'debug',
+            autospec=True,
+        ) as mock_debug:
+          instance.startup_msg()
+
+    all_debug_args = repr(mock_debug.call_args_list)
+    self.assertNotIn('env_secret_123', all_debug_args)
+    self.assertNotIn('SUPER_SECRET_CONTAINER_ENV', all_debug_args)
+    self.assertNotIn('redis_secret_pw_456', all_debug_args)
+    flags_call = [
+        call
+        for call in mock_debug.call_args_list
+        if call.args[1] == 'Initalized flags'
+    ]
+    self.assertLen(flags_call, 1)
+    self.assertEqual(flags_call[0].args[2]['redis_auth_password'], '***')
+    self.assertEqual(flags_call[0].args[2]['ops_log_name'], 'public_log_name')
 
   @flagsaver.flagsaver(debug_logging_use_absl_logging=False)
   def test_second_logger_call_not_call_startup(self):

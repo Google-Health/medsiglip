@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 from typing import Any, Mapping
@@ -92,6 +93,12 @@ PER_THREAD_LOG_SIGNATURES_FLG = flags.DEFINE_boolean(
 )
 
 
+_SENSITIVE_FLAG_NAME_REGEX = re.compile(
+    r'(PASSWORD|SECRET|TOKEN|KEY|CREDENTIAL|AUTH)', re.IGNORECASE
+)
+_REDACTED_FLAG_VALUE = '***'
+
+
 def _are_flags_initialized() -> bool:
   """Returns True if flags are initialized."""
   try:
@@ -101,12 +108,18 @@ def _are_flags_initialized() -> bool:
     return False
 
 
-def _get_flags() -> Mapping[str, str]:
+def _get_flags() -> Mapping[str, Any]:
+  """Returns initialized flag values with sensitive flags redacted."""
   load_flags = {}
   unparsed_flags = []
   for flag_name in flags.FLAGS:
     try:
-      load_flags[flag_name] = flags.FLAGS.__getattr__(flag_name)
+      flag_value = flags.FLAGS.__getattr__(flag_name)
+      load_flags[flag_name] = (
+          _REDACTED_FLAG_VALUE
+          if _SENSITIVE_FLAG_NAME_REGEX.search(flag_name)
+          else flag_value
+      )
     except flags.UnparsedFlagAccessError:
       unparsed_flags.append(flag_name)
   if unparsed_flags:
@@ -219,9 +232,6 @@ class CloudLoggingClient(
         'Container process started.',
         {'process_name': process_name, 'process_id': pid},
     )
-    self.debug(
-        'Container environmental variables.', os.environ
-    )  # pytype: disable=wrong-arg-types  # kwargs-checking
     vm = psutil.virtual_memory()
     self.debug(
         'Compute instance',
