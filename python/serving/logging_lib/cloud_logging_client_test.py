@@ -361,18 +361,20 @@ class CloudLoggingTest(parameterized.TestCase):
     ret_dict = cloud_logging_client_instance._merge_struct((
         {'foo': 'bar', 'shoe': 'far'},
     ))
+    self.assertIsNotNone(ret_dict)
     self.assertEqual({'foo': 'bar', 'shoe': 'far'}, ret_dict)
-    self.assertEqual(['foo', 'shoe'], list(ret_dict))  # pyrefly: ignore[bad-argument-type]
+    self.assertEqual(['foo', 'shoe'], list(ret_dict))
 
   def test_merge_struct_merge_and_return_sorted_dict(self):
     """Test multiple dict structure merge."""
     ret_dict = cloud_logging_client_instance._merge_struct(
         ({'foo': 'bar', 'shoe': 'far'}, {'abc': 'efg', 'google': 'brain'})
     )
+    self.assertIsNotNone(ret_dict)
     self.assertEqual(
         {'foo': 'bar', 'shoe': 'far', 'google': 'brain', 'abc': 'efg'}, ret_dict
     )
-    self.assertEqual(['foo', 'shoe', 'abc', 'google'], list(ret_dict))  # pyrefly: ignore[bad-argument-type]
+    self.assertEqual(['foo', 'shoe', 'abc', 'google'], list(ret_dict))
 
   @flagsaver.flagsaver(pod_hostname='test_pod', pod_uid='123')
   def test_default_signature(self):
@@ -721,8 +723,9 @@ class CloudLoggingTest(parameterized.TestCase):
       log_regex = re.compile(r'(.+); HOSTNAME: .*; THREAD_ID: (.+)')
       for call in mock_log.call_args_list:
         match = log_regex.fullmatch(call[0][0])
-        main_log.append(match.groups()[0])  # pyrefly: ignore[missing-attribute]
-        thread_id.add(match.groups()[1])  # pyrefly: ignore[missing-attribute]
+        self.assertIsNotNone(match)
+        main_log.append(match.groups()[0])
+        thread_id.add(match.groups()[1])
 
       # test that the thread's log signature was used for all messages
       self.assertEqual(
@@ -756,7 +759,8 @@ class CloudLoggingTest(parameterized.TestCase):
       log_regex = re.compile(r'(.+); HOSTNAME: .*; THREAD_ID: (.+)')
       for call in mock_log.call_args_list:
         match = log_regex.fullmatch(call[0][0])
-        main_log.append(match.groups()[0])  # pyrefly: ignore[missing-attribute]
+        self.assertIsNotNone(match)
+        main_log.append(match.groups()[0])
 
       # test that the thread's log signature was used for all messages
       self.assertEqual(
