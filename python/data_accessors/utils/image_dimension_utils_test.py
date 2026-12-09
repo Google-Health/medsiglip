@@ -20,6 +20,7 @@ import numpy as np
 from data_accessors import data_accessor_const
 from data_accessors import data_accessor_errors
 from data_accessors.utils import image_dimension_utils
+from data_accessors.utils import patch_coordinate
 
 _InstanceJsonKeys = data_accessor_const.InstanceJsonKeys
 
@@ -220,6 +221,25 @@ class ImageDimensionUtilsTest(parameterized.TestCase):
     )
     self.assertEqual(out_image.shape, expected_shape)
     self.assertEqual(out_image.dtype, dtype)
+
+  def test_get_projected_patch_without_resize_preserves_dimensions(self):
+    pc = patch_coordinate.PatchCoordinate(
+        x_origin=1, y_origin=2, width=30, height=40
+    )
+    projected = image_dimension_utils.get_projected_patch(pc, 100, 200, None)
+    self.assertEqual(
+        projected,
+        image_dimension_utils.ProjectedPatch(
+            start_x=1,
+            start_y=2,
+            projected_read_width=30,
+            projected_read_height=40,
+            rescale_width=30,
+            rescale_height=40,
+            clip_start_x=0,
+            clip_start_y=0,
+        ),
+    )
 
 
 if __name__ == '__main__':

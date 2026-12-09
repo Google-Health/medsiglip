@@ -33,6 +33,7 @@ from data_accessors.utils import patch_coordinate as patch_coordinate_module
 
 
 _PYDICOM_MAJOR_VERSION = int((pydicom.__version__).split('.')[0])
+_MAX_PATCH_PIXELS = 100_000_000
 
 
 def _get_uncompressed_dicom_frame_bytes(dcm: pydicom.FileDataset) -> np.ndarray:
@@ -133,6 +134,35 @@ def _get_frame(
   return _pad_channel(result)
 
 
+def _validate_patch_dimensions(
+    pc: patch_coordinate_module.PatchCoordinate,
+    projected_patch: image_dimension_utils.ProjectedPatch,
+) -> None:
+  """Validates patch, projected-read, and rescale dimensions."""
+  if (
+      pc.width <= 0
+      or pc.height <= 0
+      or projected_patch.projected_read_width <= 0
+      or projected_patch.projected_read_height <= 0
+      or projected_patch.rescale_width <= 0
+      or projected_patch.rescale_height <= 0
+  ):
+    raise data_accessor_errors.InvalidRequestFieldError(
+        'WSI DICOM patch dimensions must be positive.'
+    )
+  if (
+      pc.height * pc.width > _MAX_PATCH_PIXELS
+      or projected_patch.projected_read_height
+      * projected_patch.projected_read_width
+      > _MAX_PATCH_PIXELS
+      or projected_patch.rescale_height * projected_patch.rescale_width
+      > _MAX_PATCH_PIXELS
+  ):
+    raise data_accessor_errors.InvalidRequestFieldError(
+        f'WSI DICOM patch dimensions exceed {_MAX_PATCH_PIXELS:,} pixels.'
+    )
+
+
 def _get_patch(
     dcm: pydicom.FileDataset,
     dicom_frames: Sequence[bytes] | np.ndarray,
@@ -165,6 +195,7 @@ def _get_patch(
       dcm.TotalPixelMatrixRows,
       resize_image_dimensions,
   )
+  _validate_patch_dimensions(pc, projected_patch)
   start_x = projected_patch.start_x
   start_y = projected_patch.start_y
   end_x = start_x + projected_patch.projected_read_width

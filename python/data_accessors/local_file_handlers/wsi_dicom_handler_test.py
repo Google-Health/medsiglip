@@ -339,7 +339,7 @@ class WsiDicomHandlerTest(parameterized.TestCase):
         pixel_data = b'{pixeldata}\x00'
       dcm.PixelData = pixel_data
       dcm.PhotometricInterpretation = 'RGB'
-      dcm.file_meta.TransferSyntaxUID = '1.2.840.10008.1.2.1'  # pyrefly: ignore[bad-assignment]
+      dcm.file_meta.TransferSyntaxUID = pydicom.uid.ExplicitVRLittleEndian
       dcm.save_as(dcm_path)
 
     dicom_handler = wsi_dicom_handler.WsiDicomHandler()
@@ -372,7 +372,7 @@ class WsiDicomHandlerTest(parameterized.TestCase):
       dcm.PixelData = pixel_data
       dcm.SamplesPerPixel = 1
       dcm.PhotometricInterpretation = 'MONOCHROME2'
-      dcm.file_meta.TransferSyntaxUID = '1.2.840.10008.1.2.1'  # pyrefly: ignore[bad-assignment]
+      dcm.file_meta.TransferSyntaxUID = pydicom.uid.ExplicitVRLittleEndian
       dcm.save_as(dcm_path)
 
     dicom_handler = wsi_dicom_handler.WsiDicomHandler()
@@ -405,7 +405,7 @@ class WsiDicomHandlerTest(parameterized.TestCase):
       dcm.PixelData = pixel_data
       dcm.SamplesPerPixel = 1
       dcm.PhotometricInterpretation = 'MONOCHROME1'
-      dcm.file_meta.TransferSyntaxUID = '1.2.840.10008.1.2.1'  # pyrefly: ignore[bad-assignment]
+      dcm.file_meta.TransferSyntaxUID = pydicom.uid.ExplicitVRLittleEndian
       dcm.save_as(dcm_path)
 
       dicom_handler = wsi_dicom_handler.WsiDicomHandler()
@@ -747,7 +747,7 @@ class WsiDicomHandlerTest(parameterized.TestCase):
       if len(pixel_data) % 2 != 0:
         pixel_data = b'{pixeldata}\x00'
       dcm.PixelData = pixel_data
-      dcm.file_meta.TransferSyntaxUID = '1.2.840.10008.1.2.1'  # pyrefly: ignore[bad-assignment]
+      dcm.file_meta.TransferSyntaxUID = pydicom.uid.ExplicitVRLittleEndian
       dcm.save_as(dcm_path)
     dicom_handler = wsi_dicom_handler.WsiDicomHandler()
     with self.assertRaisesRegex(
@@ -799,7 +799,7 @@ class WsiDicomHandlerTest(parameterized.TestCase):
 
     with pydicom.dcmread(_wsi_dicom_file_path()) as dcm:
       del dcm['PixelData']
-      dcm.file_meta.TransferSyntaxUID = '1.2.840.10008.1.2.1'  # pyrefly: ignore[bad-assignment]
+      dcm.file_meta.TransferSyntaxUID = pydicom.uid.ExplicitVRLittleEndian
       dcm.PhotometricInterpretation = 'RGB'
       dcm.SamplesPerPixel = 3
       dcm.save_as(dcm_path)
@@ -884,6 +884,229 @@ class WsiDicomHandlerTest(parameterized.TestCase):
     self.assertLen(list(r.acquision_data_source_iterator), 1)
     with self.assertRaises(StopIteration):
       next(results)
+
+  @parameterized.named_parameters([
+      dict(
+          testcase_name='default_whole_image_just_over_limit',
+          total_pixel_matrix_columns=10001,
+          total_pixel_matrix_rows=10000,
+          patches=[],
+          base_request={},
+      ),
+      dict(
+          testcase_name='default_whole_image_large_dimensions',
+          total_pixel_matrix_columns=250000,
+          total_pixel_matrix_rows=250000,
+          patches=[],
+          base_request={},
+      ),
+      dict(
+          testcase_name='resized_whole_image_projected_over_limit',
+          total_pixel_matrix_columns=250000,
+          total_pixel_matrix_rows=250000,
+          patches=[],
+          base_request=_mock_instance_extension_metadata({
+              _InstanceJsonKeys.IMAGE_DIMENSIONS: {
+                  _InstanceJsonKeys.WIDTH: 200,
+                  _InstanceJsonKeys.HEIGHT: 100,
+              }
+          }),
+      ),
+      dict(
+          testcase_name='explicit_patch_over_limit_out_of_bounds_allowed',
+          total_pixel_matrix_columns=None,
+          total_pixel_matrix_rows=None,
+          patches=[patch_coordinate.PatchCoordinate(0, 0, 10001, 10000)],
+          base_request=_mock_instance_extension_metadata({
+              _InstanceJsonKeys.REQUIRE_PATCHES_FULLY_IN_SOURCE_IMAGE: False
+          }),
+      ),
+      dict(
+          testcase_name='upscaled_whole_image_over_limit',
+          total_pixel_matrix_columns=None,
+          total_pixel_matrix_rows=None,
+          patches=[],
+          base_request=_mock_instance_extension_metadata({
+              _InstanceJsonKeys.IMAGE_DIMENSIONS: {
+                  _InstanceJsonKeys.WIDTH: 100000,
+                  _InstanceJsonKeys.HEIGHT: 100000,
+              }
+          }),
+      ),
+      dict(
+          testcase_name='upscaled_small_patch_intermediate_rescale_over_limit',
+          total_pixel_matrix_columns=None,
+          total_pixel_matrix_rows=None,
+          patches=[patch_coordinate.PatchCoordinate(0, 0, 2, 2)],
+          base_request=_mock_instance_extension_metadata({
+              _InstanceJsonKeys.IMAGE_DIMENSIONS: {
+                  _InstanceJsonKeys.WIDTH: 100000000,
+                  _InstanceJsonKeys.HEIGHT: 100000000,
+              }
+          }),
+      ),
+  ])
+  def test_patch_dimensions_exceed_max_pixels_raises(
+      self,
+      total_pixel_matrix_columns,
+      total_pixel_matrix_rows,
+      patches,
+      base_request,
+  ):
+    dcm_path = os.path.join(self.create_tempdir(), 'test.dcm')
+    with pydicom.dcmread(_wsi_dicom_file_path()) as dcm:
+      if total_pixel_matrix_columns is not None:
+        dcm.TotalPixelMatrixColumns = total_pixel_matrix_columns
+      if total_pixel_matrix_rows is not None:
+        dcm.TotalPixelMatrixRows = total_pixel_matrix_rows
+      dcm.save_as(dcm_path)
+
+    dicom_handler = wsi_dicom_handler.WsiDicomHandler()
+    with self.assertRaisesRegex(
+        data_accessor_errors.InvalidRequestFieldError,
+        r'^WSI DICOM patch dimensions exceed 100,000,000 pixels\.$',
+    ):
+      test_utils.flatten_data_acquisition(
+          dicom_handler.process_files(
+              patches,
+              base_request,
+              abstract_handler.InputFileIterator([dcm_path]),
+          )
+      )
+
+  def test_uncompressed_single_frame_exceeding_max_pixels_raises(self):
+    dcm_path = os.path.join(self.create_tempdir(), 'test.dcm')
+    with pydicom.dcmread(_wsi_dicom_file_path()) as dcm:
+      dcm.file_meta.TransferSyntaxUID = pydicom.uid.ExplicitVRLittleEndian
+      dcm.SamplesPerPixel = 1
+      dcm.PhotometricInterpretation = 'MONOCHROME2'
+      dcm.Rows = 1
+      dcm.Columns = 2
+      dcm.BitsAllocated = 8
+      dcm.BitsStored = 8
+      dcm.HighBit = 7
+      dcm.PixelRepresentation = 0
+      dcm.NumberOfFrames = 1
+      dcm.TotalPixelMatrixColumns = 250000
+      dcm.TotalPixelMatrixRows = 250000
+      dcm.PixelData = b'\x00\x00'
+      dcm.save_as(dcm_path)
+
+    dicom_handler = wsi_dicom_handler.WsiDicomHandler()
+    with self.assertRaisesRegex(
+        data_accessor_errors.InvalidRequestFieldError,
+        r'^WSI DICOM patch dimensions exceed 100,000,000 pixels\.$',
+    ):
+      test_utils.flatten_data_acquisition(
+          dicom_handler.process_files(
+              [], {}, abstract_handler.InputFileIterator([dcm_path])
+          )
+      )
+
+  def test_small_patch_on_large_total_pixel_matrix_succeeds(self):
+    dcm_path = os.path.join(self.create_tempdir(), 'test.dcm')
+    with pydicom.dcmread(_wsi_dicom_file_path()) as dcm:
+      dcm.TotalPixelMatrixColumns = 250000
+      dcm.TotalPixelMatrixRows = 250000
+      dcm.save_as(dcm_path)
+
+    dicom_handler = wsi_dicom_handler.WsiDicomHandler()
+    imgs = test_utils.flatten_data_acquisition(
+        dicom_handler.process_files(
+            [patch_coordinate.PatchCoordinate(0, 0, 10, 10)],
+            {},
+            abstract_handler.InputFileIterator([dcm_path]),
+        )
+    )
+    self.assertLen(imgs, 1)
+    self.assertEqual(imgs[0].shape, (10, 10, 3))
+    with PIL.Image.open(_wsi_dicom_gt_path()) as expected_img:
+      np.testing.assert_array_equal(imgs[0], np.asarray(expected_img)[:10, :10])
+
+  @parameterized.named_parameters([
+      dict(
+          testcase_name='negative_width',
+          patch=patch_coordinate.PatchCoordinate(0, 0, -100000001, 1),
+          base_request={},
+      ),
+      dict(
+          testcase_name='negative_height',
+          patch=patch_coordinate.PatchCoordinate(0, 0, 1, -100000001),
+          base_request={},
+      ),
+      dict(
+          testcase_name='both_negative',
+          patch=patch_coordinate.PatchCoordinate(0, 0, -10, -10),
+          base_request={},
+      ),
+      dict(
+          testcase_name='zero_width',
+          patch=patch_coordinate.PatchCoordinate(0, 0, 0, 10),
+          base_request={},
+      ),
+      dict(
+          testcase_name='zero_height',
+          patch=patch_coordinate.PatchCoordinate(0, 0, 10, 0),
+          base_request={},
+      ),
+      dict(
+          testcase_name='negative_width_out_of_bounds_allowed',
+          patch=patch_coordinate.PatchCoordinate(0, 0, -10, 10),
+          base_request=_mock_instance_extension_metadata({
+              _InstanceJsonKeys.REQUIRE_PATCHES_FULLY_IN_SOURCE_IMAGE: False
+          }),
+      ),
+  ])
+  def test_non_positive_patch_dimensions_raises(self, patch, base_request):
+    dicom_handler = wsi_dicom_handler.WsiDicomHandler()
+    with self.assertRaisesRegex(
+        data_accessor_errors.InvalidRequestFieldError,
+        r'^WSI DICOM patch dimensions must be positive\.$',
+    ):
+      test_utils.flatten_data_acquisition(
+          dicom_handler.process_files(
+              [patch],
+              base_request,
+              abstract_handler.InputFileIterator([_wsi_dicom_file_path()]),
+          )
+      )
+
+  def test_wide_non_square_patch_within_pixel_limit_succeeds(self):
+    dicom_handler = wsi_dicom_handler.WsiDicomHandler()
+    imgs = test_utils.flatten_data_acquisition(
+        dicom_handler.process_files(
+            [patch_coordinate.PatchCoordinate(0, 0, 20000, 10)],
+            _mock_instance_extension_metadata({
+                _InstanceJsonKeys.REQUIRE_PATCHES_FULLY_IN_SOURCE_IMAGE: False
+            }),
+            abstract_handler.InputFileIterator([_wsi_dicom_file_path()]),
+        )
+    )
+    self.assertLen(imgs, 1)
+    self.assertEqual(imgs[0].shape, (10, 20000, 3))
+
+  def test_small_patch_on_large_resized_wsi_succeeds(self):
+    dcm_path = os.path.join(self.create_tempdir(), 'test.dcm')
+    with pydicom.dcmread(_wsi_dicom_file_path()) as dcm:
+      dcm.TotalPixelMatrixColumns = 250000
+      dcm.TotalPixelMatrixRows = 250000
+      dcm.save_as(dcm_path)
+
+    dicom_handler = wsi_dicom_handler.WsiDicomHandler()
+    imgs = test_utils.flatten_data_acquisition(
+        dicom_handler.process_files(
+            [patch_coordinate.PatchCoordinate(0, 0, 10, 10)],
+            _mock_instance_extension_metadata({
+                _InstanceJsonKeys.IMAGE_DIMENSIONS: {
+                    _InstanceJsonKeys.WIDTH: 50000,
+                    _InstanceJsonKeys.HEIGHT: 50000,
+                }
+            }),
+            abstract_handler.InputFileIterator([dcm_path]),
+        )
+    )
+    self.assertLen(imgs, 1)
+    self.assertEqual(imgs[0].shape, (10, 10, 3))
 
 
 if __name__ == '__main__':
