@@ -91,9 +91,11 @@ properties:
         pattern: ^(application_default|[a-zA-Z0-9_\-.]+)$
         description: >
           Credentials for accessing the input data when it's not directly included in
-          'input_bytes' and is not publicly accessible. Use a standard bearer token, or for
-          'dicomweb_uri' and 'gcs_uri' (not 'image_url') set to 'application_default' to
-          fall back to the server credentials; read more at
+          'input_bytes' and is not publicly accessible. Use a standard bearer token, or set
+          to 'application_default' to fall back to the server credentials for 'gcs_uri'
+          and for 'dicomweb_uri' targeting a Google Cloud Healthcare API DICOM store or a
+          store explicitly allowed by APPROVED_DICOM_STORE_SOURCE_LIST (not permitted for
+          'image_url'); read more at
           https://cloud.google.com/docs/authentication/application-default-credentials
   text:
     type: string

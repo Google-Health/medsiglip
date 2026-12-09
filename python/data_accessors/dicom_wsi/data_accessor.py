@@ -40,6 +40,7 @@ from data_accessors.dicom_wsi import configuration
 from data_accessors.dicom_wsi import data_accessor_definition
 from data_accessors.dicom_wsi import ez_wsi_cloud_logging_adapter
 from data_accessors.dicom_wsi import icc_profile_cache
+from data_accessors.utils import dicom_store_validation
 from data_accessors.utils import icc_profile_utils
 from data_accessors.utils import image_dimension_utils
 from data_accessors.utils import json_validation_utils
@@ -89,15 +90,9 @@ def _validate_dicom_image_accessor(
     settings: configuration.ConfigurationSettings,
 ) -> None:
   """Validates that DICOM image accessor is in approved list if defined."""
-  if settings.approved_dicom_stores is None:
-    return
-  test_path = path.lower()
-  for val in settings.approved_dicom_stores:
-    if test_path.startswith(val.lower()):
-      return
-  msg = f'DICOM store {str(path)} is not in the allowed list.'
-  cloud_logging_client.info(msg, {'connection_attempted': path})
-  raise data_accessor_errors.UnapprovedDicomStoreError(msg)
+  dicom_store_validation.validate_approved_dicom_store(
+      path, settings.approved_dicom_stores
+  )
 
 
 def _get_ez_wsi_state(extensions: Mapping[str, Any]) -> Mapping[str, Any]:

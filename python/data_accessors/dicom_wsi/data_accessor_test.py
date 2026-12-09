@@ -932,13 +932,57 @@ class DicomDigitalPathologyDataTest(parameterized.TestCase):
         (224, 224, 3),
     )
 
-  def test_validate_dicom_image_accessor_raises(self):
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='unlisted_store',
+          source='http://test_bucket/google.png',
+          approved_stores=['http://abc', 'http://123'],
+      ),
+      dict(
+          testcase_name='host_prefix_extension',
+          source='http://abc-evil/studies/1.2',
+          approved_stores=['http://abc', 'http://123'],
+      ),
+      dict(
+          testcase_name='path_segment_prefix_extension',
+          source='https://example.com/projects/allowed-evil/studies/1.2',
+          approved_stores=['https://example.com/projects/allowed'],
+      ),
+      dict(
+          testcase_name='dot_dot_traversal',
+          source='https://example.com/projects/allowed/../secret/studies/1.2',
+          approved_stores=['https://example.com/projects/allowed'],
+      ),
+      dict(
+          testcase_name='percent_encoded_dot_dot_traversal',
+          source=(
+              'https://example.com/projects/allowed/%2e%2e/secret/studies/1.2'
+          ),
+          approved_stores=['https://example.com/projects/allowed'],
+      ),
+      dict(
+          testcase_name='userinfo_host_confusion',
+          source='https://example.com@evil.com/projects/allowed/studies/1.2',
+          approved_stores=['https://example.com/projects/allowed'],
+      ),
+      dict(
+          testcase_name='empty_allowlist',
+          source='http://abc/studies',
+          approved_stores=[],
+      ),
+      dict(
+          testcase_name='empty_and_slash_allowlist_entries',
+          source='http://abc/studies',
+          approved_stores=['', '/'],
+      ),
+  )
+  def test_validate_dicom_image_accessor_raises(self, source, approved_stores):
     with self.assertRaises(data_accessor_errors.UnapprovedDicomStoreError):
       data_accessor._validate_dicom_image_accessor(
-          'http://test_bucket/google.png',
+          source,
           dataclasses.replace(
               _DEBUG_SETTINGS,
-              approved_dicom_stores=['http://abc', 'http://123'],
+              approved_dicom_stores=approved_stores,
           ),
       )
 

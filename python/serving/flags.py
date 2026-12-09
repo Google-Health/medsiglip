@@ -132,8 +132,11 @@ APPROVED_DICOM_STORE_SOURCE_LIST_FLAG = flags.DEFINE_multi_string(
     _load_multi_string(
         os.environ.get('APPROVED_DICOM_STORE_SOURCE_LIST', None)
     ),
-    'List of DICOM stores endpoint can read from; all are allowed if'
-    ' undefined.',
+    'List of DICOM store base URLs the endpoint can read from. When set, only'
+    ' listed stores are allowed (and may use application default credentials).'
+    ' When undefined, any store is allowed with user or unauthenticated'
+    ' credentials, while application default credentials are restricted to'
+    ' Google Cloud Healthcare API DICOM stores.',
 )
 
 MODEL_INPUT_WIDTH_FLAG = flags.DEFINE_integer(

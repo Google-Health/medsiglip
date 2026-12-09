@@ -212,6 +212,44 @@ class AuthenticationUtilsTest(parameterized.TestCase):
     ):
       authentication_utils.create_auth_from_instance(bearer_token)
 
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='application_default',
+          bearer_token='application_default',
+          expected=True,
+      ),
+      dict(
+          testcase_name='token_passthrough',
+          bearer_token='ABC',
+          expected=False,
+      ),
+      dict(
+          testcase_name='empty_string',
+          bearer_token='',
+          expected=False,
+      ),
+  )
+  def test_is_application_default_credential(
+      self, bearer_token: str, expected: bool
+  ):
+    self.assertEqual(
+        authentication_utils.is_application_default_credential(bearer_token),
+        expected,
+    )
+
+  @parameterized.named_parameters(
+      dict(testcase_name='none', bearer_token=None),
+      dict(testcase_name='int', bearer_token=123),
+      dict(testcase_name='list', bearer_token=['ABC']),
+  )
+  def test_is_application_default_credential_non_string_raises(
+      self, bearer_token: Any
+  ):
+    with self.assertRaisesRegex(
+        json_validation_utils.ValidationError, 'not string'
+    ):
+      authentication_utils.is_application_default_credential(bearer_token)
+
 
 if __name__ == '__main__':
   absltest.main()

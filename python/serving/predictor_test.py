@@ -26,6 +26,8 @@ from absl.testing import absltest
 from absl.testing import flagsaver
 from absl.testing import parameterized
 from ez_wsi_dicomweb import credential_factory
+from ez_wsi_dicomweb import dicom_web_interface
+from ez_wsi_dicomweb.ml_toolkit import dicom_path
 import google.auth
 import google.auth.credentials
 import numpy as np
@@ -35,6 +37,7 @@ import requests_mock
 
 from data_accessors import abstract_data_accessor
 from data_accessors import data_accessor_errors
+from data_accessors.utils import dicom_source_utils
 from serving.serving_framework import model_runner
 from serving import predictor
 from ez_wsi_dicomweb.test_utils.dicom_store_mock import dicom_store_mock
@@ -114,6 +117,11 @@ class MockModelRunner:
 _mock_model_runner = typing.cast(model_runner.ModelRunner, MockModelRunner())
 
 _MOCK_STORE_PATH = 'https://test_store'
+_MOCK_GCP_STORE_PATH = (
+    'https://healthcare.googleapis.com/v1/projects/test-project'
+    '/locations/us-central1/datasets/test-dataset/dicomStores/test-store'
+    '/dicomWeb'
+)
 
 
 def _read_test_path_dcm() -> pydicom.FileDataset:
@@ -1216,30 +1224,341 @@ class DicomDigitalPathologyDataTest(parameterized.TestCase):
     )
     mock_default.assert_called_once()
 
-  def test_dicom_image_prediction_uses_adc(self):
-    dcm = _read_test_cxr_dcm()
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='unset_allowlist_gcp_adc_cxr',
+          approved_stores=None,
+          store_path=_MOCK_GCP_STORE_PATH,
+          access_credential='application_default',
+          is_wsi=False,
+          expected_adc_called=True,
+          expected_auth_header=f'Bearer {_MOCK_ADC_TOKEN}',
+      ),
+      dict(
+          testcase_name='unset_allowlist_gcp_adc_wsi',
+          approved_stores=None,
+          store_path=_MOCK_GCP_STORE_PATH,
+          access_credential='application_default',
+          is_wsi=True,
+          expected_adc_called=True,
+          expected_auth_header=f'Bearer {_MOCK_ADC_TOKEN}',
+      ),
+      dict(
+          testcase_name='unset_allowlist_non_gcp_user_token_cxr',
+          approved_stores=None,
+          store_path=_MOCK_STORE_PATH,
+          access_credential='user_token',
+          is_wsi=False,
+          expected_adc_called=False,
+          expected_auth_header='Bearer user_token',
+      ),
+      dict(
+          testcase_name='unset_allowlist_non_gcp_no_auth_wsi',
+          approved_stores=None,
+          store_path=_MOCK_STORE_PATH,
+          access_credential='',
+          is_wsi=True,
+          expected_adc_called=False,
+          expected_auth_header=None,
+      ),
+      dict(
+          testcase_name='allowlist_approved_non_gcp_adc_cxr',
+          approved_stores=[_MOCK_STORE_PATH],
+          store_path=_MOCK_STORE_PATH,
+          access_credential='application_default',
+          is_wsi=False,
+          expected_adc_called=True,
+          expected_auth_header=f'Bearer {_MOCK_ADC_TOKEN}',
+      ),
+      dict(
+          testcase_name='allowlist_approved_non_gcp_adc_wsi',
+          approved_stores=[_MOCK_STORE_PATH],
+          store_path=_MOCK_STORE_PATH,
+          access_credential='application_default',
+          is_wsi=True,
+          expected_adc_called=True,
+          expected_auth_header=f'Bearer {_MOCK_ADC_TOKEN}',
+      ),
+      dict(
+          testcase_name='allowlist_approved_gcp_adc_cxr',
+          approved_stores=[_MOCK_GCP_STORE_PATH],
+          store_path=_MOCK_GCP_STORE_PATH,
+          access_credential='application_default',
+          is_wsi=False,
+          expected_adc_called=True,
+          expected_auth_header=f'Bearer {_MOCK_ADC_TOKEN}',
+      ),
+  )
+  def test_dicom_image_prediction_auth_and_allowlist_allowed(
+      self,
+      approved_stores,
+      store_path,
+      access_credential,
+      is_wsi,
+      expected_adc_called,
+      expected_auth_header,
+  ):
+    dcm = _read_test_path_dcm() if is_wsi else _read_test_cxr_dcm()
     instance_path = (
-        f'{_MOCK_STORE_PATH}/studies/{dcm.StudyInstanceUID}'
+        f'{store_path}/studies/{dcm.StudyInstanceUID}'
         f'/series/{dcm.SeriesInstanceUID}/instances/{dcm.SOPInstanceUID}'
+    )
+    image_instance: dict[str, Any] = {'dicomweb_uri': instance_path}
+    if access_credential:
+      image_instance['access_credential'] = access_credential
+    mock_prediction_input = {'instances': [{'image': image_instance}]}
+    mock_default = self.enter_context(
+        mock.patch.object(
+            google.auth,
+            'default',
+            autospec=True,
+            return_value=_create_mock_adc_credentials(),
+        )
+    )
+    read_tokens = (
+        [expected_auth_header] if expected_auth_header is not None else None
+    )
+
+    with (
+        requests_mock.Mocker() as m,
+        dicom_store_mock.MockDicomStores(
+            store_path,
+            mock_credential=False,
+            mock_request=m,
+            read_auth_bearer_tokens=read_tokens,
+        ) as dicom_store,
+        flagsaver.flagsaver(approved_dicom_store_source_list=approved_stores),
+    ):
+      dicom_store[store_path].add_instance(dcm)
+      pred = predictor.MedSiglipPredictor()
+      result = pred.predict(mock_prediction_input, _mock_model_runner)
+
+    self.assertIn('embedding', result['predictions'][0])
+    self.assertEqual(mock_default.called, expected_adc_called)
+    self.assertNotEmpty(m.request_history)
+    if expected_auth_header is not None:
+      self.assertEqual(
+          m.request_history[0].headers.get('authorization'),
+          expected_auth_header,
+      )
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='unset_allowlist_non_gcp_adc_cxr',
+          approved_stores=None,
+          store_path=_MOCK_STORE_PATH,
+          access_credential='application_default',
+          is_wsi=False,
+          expected_error='INVALID_REQUEST_FIELD_ERROR',
+      ),
+      dict(
+          testcase_name='unset_allowlist_non_gcp_adc_wsi',
+          approved_stores=None,
+          store_path=_MOCK_STORE_PATH,
+          access_credential='application_default',
+          is_wsi=True,
+          expected_error='INVALID_REQUEST_FIELD_ERROR',
+      ),
+      dict(
+          testcase_name='unset_allowlist_regional_gcp_adc_cxr',
+          approved_stores=None,
+          store_path=(
+              'https://us-central1-healthcare.googleapis.com/v1/projects/p'
+              '/locations/us-central1/datasets/d/dicomStores/s/dicomWeb'
+          ),
+          access_credential='application_default',
+          is_wsi=False,
+          expected_error='INVALID_REQUEST_FIELD_ERROR',
+      ),
+      dict(
+          testcase_name='allowlist_unapproved_non_gcp_adc_cxr',
+          approved_stores=['https://other_store'],
+          store_path=_MOCK_STORE_PATH,
+          access_credential='application_default',
+          is_wsi=False,
+          expected_error='UNAPPROVED_DICOM_STORE_ERROR',
+      ),
+      dict(
+          testcase_name='allowlist_unapproved_non_gcp_user_token_cxr',
+          approved_stores=['https://other_store'],
+          store_path=_MOCK_STORE_PATH,
+          access_credential='user_token',
+          is_wsi=False,
+          expected_error='UNAPPROVED_DICOM_STORE_ERROR',
+      ),
+      dict(
+          testcase_name='allowlist_unapproved_non_gcp_no_auth_wsi',
+          approved_stores=['https://other_store'],
+          store_path=_MOCK_STORE_PATH,
+          access_credential='',
+          is_wsi=True,
+          expected_error='UNAPPROVED_DICOM_STORE_ERROR',
+      ),
+      dict(
+          testcase_name='allowlist_unapproved_gcp_adc_cxr',
+          approved_stores=['https://other_store'],
+          store_path=_MOCK_GCP_STORE_PATH,
+          access_credential='application_default',
+          is_wsi=False,
+          expected_error='UNAPPROVED_DICOM_STORE_ERROR',
+      ),
+      dict(
+          testcase_name='allowlist_empty_blocks_gcp_adc',
+          approved_stores=[],
+          store_path=_MOCK_GCP_STORE_PATH,
+          access_credential='application_default',
+          is_wsi=False,
+          expected_error='UNAPPROVED_DICOM_STORE_ERROR',
+      ),
+      dict(
+          testcase_name='allowlist_prefix_extension_blocked',
+          approved_stores=['https://test'],
+          store_path=_MOCK_STORE_PATH,
+          access_credential='application_default',
+          is_wsi=False,
+          expected_error='UNAPPROVED_DICOM_STORE_ERROR',
+      ),
+  )
+  def test_dicom_image_prediction_auth_and_allowlist_blocked(
+      self,
+      approved_stores,
+      store_path,
+      access_credential,
+      is_wsi,
+      expected_error,
+  ):
+    dcm = _read_test_path_dcm() if is_wsi else _read_test_cxr_dcm()
+    instance_path = (
+        f'{store_path}/studies/{dcm.StudyInstanceUID}'
+        f'/series/{dcm.SeriesInstanceUID}/instances/{dcm.SOPInstanceUID}'
+    )
+    image_instance: dict[str, Any] = {'dicomweb_uri': instance_path}
+    if access_credential:
+      image_instance['access_credential'] = access_credential
+    mock_prediction_input = {'instances': [{'image': image_instance}]}
+    mock_default = self.enter_context(
+        mock.patch.object(
+            google.auth,
+            'default',
+            autospec=True,
+            return_value=_create_mock_adc_credentials(),
+        )
+    )
+
+    with (
+        requests_mock.Mocker() as m,
+        dicom_store_mock.MockDicomStores(
+            store_path,
+            mock_credential=False,
+            mock_request=m,
+        ) as dicom_store,
+        flagsaver.flagsaver(approved_dicom_store_source_list=approved_stores),
+    ):
+      dicom_store[store_path].add_instance(dcm)
+      pred = predictor.MedSiglipPredictor()
+      result = pred.predict(mock_prediction_input, _mock_model_runner)
+
+    self.assertEqual(result, {'error': expected_error})
+    self.assertEqual(pred.last_request_model_prediction_count, 0)
+    self.assertEmpty(m.request_history)
+    mock_default.assert_not_called()
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='unset_allowlist_adc_non_gcp_bulkdata_url',
+          approved_stores=None,
+          store_path=_MOCK_GCP_STORE_PATH,
+          access_credential='application_default',
+          metadata_path_url=None,
+          bulkdata_url='https://evil.example.com/bulkdata/icc',
+          expected_error='INVALID_REQUEST_FIELD_ERROR',
+      ),
+      dict(
+          testcase_name='allowlist_unapproved_bulkdata_url',
+          approved_stores=[_MOCK_STORE_PATH],
+          store_path=_MOCK_STORE_PATH,
+          access_credential='user_token',
+          metadata_path_url=None,
+          bulkdata_url='https://evil.example.com/bulkdata/icc',
+          expected_error='UNAPPROVED_DICOM_STORE_ERROR',
+      ),
+      dict(
+          testcase_name='unset_allowlist_adc_non_gcp_metadata_path',
+          approved_stores=None,
+          store_path=_MOCK_GCP_STORE_PATH,
+          access_credential='application_default',
+          metadata_path_url=(
+              'https://evil.example.com/studies/1.2/series/3.4/instances/5.6'
+          ),
+          bulkdata_url='',
+          expected_error='INVALID_REQUEST_FIELD_ERROR',
+      ),
+      dict(
+          testcase_name='allowlist_unapproved_metadata_path',
+          approved_stores=[_MOCK_STORE_PATH],
+          store_path=_MOCK_STORE_PATH,
+          access_credential='user_token',
+          metadata_path_url=(
+              'https://evil.example.com/studies/1.2/series/3.4/instances/5.6'
+          ),
+          bulkdata_url='',
+          expected_error='UNAPPROVED_DICOM_STORE_ERROR',
+      ),
+  )
+  def test_dicom_post_qido_returned_urls_validated(
+      self,
+      approved_stores,
+      store_path,
+      access_credential,
+      metadata_path_url,
+      bulkdata_url,
+      expected_error,
+  ):
+    dcm = _read_test_path_dcm()
+    instance_path = (
+        f'{store_path}/studies/{dcm.StudyInstanceUID}'
+        f'/series/{dcm.SeriesInstanceUID}/instances/{dcm.SOPInstanceUID}'
+    )
+    returned_path = dicom_path.FromString(metadata_path_url or instance_path)
+    fake_result = dicom_source_utils._DicomSourceType(
+        dicom_source_type=(
+            dicom_source_utils.DicomDataSourceEnum.SLIDE_MICROSCOPY_IMAGE
+        ),
+        dicom_instances_metadata=[
+            dicom_web_interface.DicomObject(
+                path=returned_path,
+                dicom_tags={},
+                icc_profile_bulkdata_url=bulkdata_url,
+            )
+        ],
     )
     mock_prediction_input = {
         'instances': [{
             'image': {
                 'dicomweb_uri': instance_path,
-                'access_credential': 'application_default',
+                'access_credential': access_credential,
             }
         }]
     }
+    self.enter_context(
+        mock.patch.object(
+            dicom_source_utils,
+            'get_dicom_source_type_and_instance_metadata',
+            autospec=True,
+            return_value=fake_result,
+        )
+    )
 
-    with dicom_store_mock.MockDicomStores(
-        _MOCK_STORE_PATH,
-        read_auth_bearer_tokens=[f'Bearer {dicom_store_mock._MOCK_TOKEN}'],
-    ) as dicom_store:
-      dicom_store[_MOCK_STORE_PATH].add_instance(dcm)
+    with (
+        requests_mock.Mocker() as m,
+        flagsaver.flagsaver(approved_dicom_store_source_list=approved_stores),
+    ):
       pred = predictor.MedSiglipPredictor()
       result = pred.predict(mock_prediction_input, _mock_model_runner)
 
-    self.assertIn('embedding', result['predictions'][0])
+    self.assertEqual(result, {'error': expected_error})
+    self.assertEqual(pred.last_request_model_prediction_count, 0)
+    self.assertEmpty(m.request_history)
 
   @parameterized.named_parameters([
       dict(

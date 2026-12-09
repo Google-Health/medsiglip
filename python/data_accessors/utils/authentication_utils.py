@@ -22,6 +22,23 @@ from data_accessors.utils import json_validation_utils
 _APPLICATION_DEFAULT_BEARER_TOKEN = 'application_default'
 
 
+def is_application_default_credential(bearer_token: str) -> bool:
+  """Returns True if bearer_token selects application default credentials.
+
+  Args:
+    bearer_token: The credential string from the request instance.
+
+  Returns:
+    True if bearer_token requests application default credentials, False
+    otherwise.
+
+  Raises:
+    json_validation_utils.ValidationError: If bearer_token is not a string.
+  """
+  json_validation_utils.validate_str(bearer_token)
+  return bearer_token == _APPLICATION_DEFAULT_BEARER_TOKEN
+
+
 def create_auth_from_instance_with_adc(
     bearer_token: str,
 ) -> credential_factory.AbstractCredentialFactory:

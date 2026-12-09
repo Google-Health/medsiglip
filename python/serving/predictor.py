@@ -45,7 +45,9 @@ from data_accessors.local_file_handlers import openslide_handler
 from data_accessors.local_file_handlers import traditional_image_handler
 from data_accessors.local_file_handlers import wsi_dicom_handler
 from data_accessors.utils import authentication_utils
+from data_accessors.utils import data_accessor_definition_utils
 from data_accessors.utils import dicom_source_utils
+from data_accessors.utils import dicom_store_validation
 from serving.serving_framework import model_runner
 from pre_processor_configs import config_utils
 from serving import async_batch_predictor
@@ -280,11 +282,11 @@ def _parse_image_instance(
         ),
     )
 
-  auth = authentication_utils.create_auth_from_instance_with_adc(
-      instance.get(predictor_const.BEARER_TOKEN, '')
-  )
   # support GCS and DICOM.
   if predictor_const.GCS_URI in instance:
+    auth = authentication_utils.create_auth_from_instance_with_adc(
+        instance.get(predictor_const.BEARER_TOKEN, '')
+    )
     parsed_instance = (
         gcs_generic_data_accessor_definition.json_to_generic_gcs_image(
             auth,
@@ -304,12 +306,36 @@ def _parse_image_instance(
         ),
     )
   if predictor_const.DICOM_WEB_URI in instance:
+    bearer_token = instance.get(predictor_const.BEARER_TOKEN, '')
+    uses_adc = authentication_utils.is_application_default_credential(
+        bearer_token
+    )
+    dcm_paths = data_accessor_definition_utils.parse_dicom_source(instance)
+    for dcm_path in dcm_paths:
+      dicom_store_validation.validate_dicom_url(
+          str(dcm_path), config.approved_dicom_stores, uses_adc
+      )
+    auth = (
+        authentication_utils.create_auth_from_instance_with_adc(bearer_token)
+        if uses_adc
+        else authentication_utils.create_auth_from_instance(bearer_token)
+    )
     # decode dicom path
     # determine dicom source type may query dicom store for series
     # instance metadata.
     result = dicom_source_utils.get_dicom_source_type_and_instance_metadata(
         auth, instance
     )
+    for metadata in result.dicom_instances_metadata:
+      dicom_store_validation.validate_dicom_url(
+          str(metadata.path), config.approved_dicom_stores, uses_adc
+      )
+      if metadata.icc_profile_bulkdata_url:
+        dicom_store_validation.validate_dicom_url(
+            metadata.icc_profile_bulkdata_url,
+            config.approved_dicom_stores,
+            uses_adc,
+        )
     # if slide microscope image
     if (
         result.dicom_source_type
