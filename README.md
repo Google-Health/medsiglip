@@ -1,5 +1,12 @@
 # MedSigLIP
 
+> [!IMPORTANT]
+> **MedSigLIP is now a legacy model**, though it remains available for existing
+> applications. For new development, use **EmbeddingGemma for biomedicine** in
+> the [Google-Health/embeddinggemma-biomed](https://github.com/Google-Health/embeddinggemma-biomed)
+> repository and see the
+> [developer documentation](https://developers.google.com/health-ai-developer-foundations/embeddinggemma-biomed).
+
 MedSigLIP is a variant of [SigLIP](https://arxiv.org/abs/2303.15343)(Sigmoid
 Loss for Language Image Pre-training) that is trained to encode medical images
 and text into a common embedding space. Developers can use MedSigLIP to
