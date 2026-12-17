@@ -204,12 +204,17 @@ class CloudLoggingClientInstance:
 
   @classmethod
   def fork_shutdown(cls) -> None:
+    """Stops the background logging worker and closes the handler on fork."""
     with cls._global_lock:
       cls._cloud_logging_handler_init_params = ''
       handler = cls._cloud_logging_handler
       if handler is None:
         return
-      handler.transport.worker.stop()
+      if isinstance(
+          handler.transport,
+          cloud_logging.handlers.transports.BackgroundThreadTransport,
+      ):
+        handler.transport.worker.stop()
       logging.getLogger().removeHandler(handler)
       handler.close()
       cls._cloud_logging_handler = None
